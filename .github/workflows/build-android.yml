@@ -21,8 +21,14 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Install dependencies
         run: npm install
+
+      - name: Disable foojay toolchain resolver
+        run: sed -i 's/id("org.gradle.toolchains.foojay-resolver-convention")/\/\/ id("org.gradle.toolchains.foojay-resolver-convention")/g' node_modules/@react-native/gradle-plugin/settings.gradle.kts
 
       - name: Expo Prebuild (Android)
         run: npx expo prebuild --platform android
