@@ -1,0 +1,33 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Expo: Start Dev Server",
+      "type": "shell",
+      "command": "npx expo start",
+      "problemMatcher": [],
+      "isBackground": true
+    },
+    {
+      "label": "TypeScript: Type Check",
+      "type": "shell",
+      "command": "npx tsc --noEmit",
+      "group": "test",
+      "problemMatcher": ["$tsc"]
+    },
+    {
+      "label": "Expo: Lint",
+      "type": "shell",
+      "command": "npx expo lint",
+      "group": "test",
+      "problemMatcher": ["$eslint-stylish"]
+    },
+    {
+      "label": "Expo: Doctor",
+      "type": "shell",
+      "command": "npx expo-doctor",
+      "group": "test",
+      "problemMatcher": []
+    }
+  ]
+}
