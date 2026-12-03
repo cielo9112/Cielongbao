@@ -1,4 +1,5 @@
 import { clearPreloadedSource, preload, type AudioSource } from 'expo-audio';
+import { Platform } from 'react-native';
 
 import { LOCAL_AUDIO_REGISTRY } from '@/data/localAudioRegistry';
 import type { Track } from '@/types/music';
@@ -14,7 +15,7 @@ export function resolveTrackAudioSource(track: Track | null | undefined): AudioS
 }
 
 export function preloadTrackAudio(track: Track | null | undefined): void {
-  if (!track) return;
+  if (Platform.OS !== 'web' || !track) return;
   const source = resolveTrackAudioSource(track);
   if (!source) return;
 

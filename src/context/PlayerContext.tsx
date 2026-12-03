@@ -1,7 +1,10 @@
+import { Asset } from 'expo-asset';
 import {
   setAudioModeAsync,
+  setIsAudioActiveAsync,
   useAudioPlayer,
   useAudioPlayerStatus,
+  type AudioSource,
 } from 'expo-audio';
 import * as Haptics from 'expo-haptics';
 import {
@@ -233,6 +236,9 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
   const lastLoopSeekAtRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nativePlayingRef = useRef(false);
+  const wantPlayingRef = useRef(false);
+  const currentSourceRef = useRef<AudioSource | null>(null);
+  const didAssetFallbackRef = useRef(false);
   const currentTimeRef = useRef(0);
   const durationRef = useRef(0);
 
@@ -300,6 +306,9 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
           interruptionMode: 'doNotMix',
           allowsRecording: false,
         });
+        if (Platform.OS !== 'web') {
+          await setIsAudioActiveAsync(true);
+        }
       } catch {
         // Ignore on web
       }
@@ -317,6 +326,9 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
       setAbLoop({ a: null, b: null });
 
       const playableSource = resolveTrackAudioSource(target);
+      wantPlayingRef.current = true;
+      didAssetFallbackRef.current = false;
+      currentSourceRef.current = playableSource;
 
       if (playableSource) {
         try {
@@ -327,7 +339,13 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
           if (Platform.OS !== 'web' || !player.playing) {
             player.play();
           }
-          if (Platform.OS !== 'web') {
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Unable to play audio';
+          showToast(`Audio error: ${message}`);
+        }
+
+        if (Platform.OS !== 'web') {
+          try {
             player.setActiveForLockScreen(
               true,
               {
@@ -343,9 +361,9 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
                 showSeekBackward: false,
               },
             );
+          } catch {
+            // Ignore lock-screen metadata failures so audio playback still proceeds
           }
-        } catch {
-          // Ignore transient native player errors
         }
       }
 
@@ -360,7 +378,7 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
 
       recordPlayedTrack(target);
     },
-    [player, recordPlayedTrack],
+    [player, recordPlayedTrack, showToast],
   );
 
   const playTrack = useCallback(
@@ -418,8 +436,10 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     }
     if (nativePlayingRef.current) {
+      wantPlayingRef.current = false;
       player.pause();
     } else {
+      wantPlayingRef.current = true;
       player.play();
     }
   }, [player]);
@@ -431,6 +451,7 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
       if (list.length === 0 || idx < 0) return;
 
       if (!manual && repeatModeRef.current === 'one') {
+        wantPlayingRef.current = true;
         player.seekTo(0).catch(() => {});
         player.play();
         return;
@@ -443,6 +464,7 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
         if (repeatModeRef.current === 'all' || manual) {
           nextIdx = 0;
         } else {
+          wantPlayingRef.current = false;
           player.pause();
           return;
         }
@@ -707,12 +729,65 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
     didFinishHandledRef.current = true;
 
     if (sleepAtEndRef.current) {
+      wantPlayingRef.current = false;
       player.pause();
       setSleepAtEndOfTrack(false);
       return;
     }
     playNext(false);
   }, [playNext, player, status.didJustFinish]);
+
+  // Ensure native playback starts once item transitions to readyToPlay
+  useEffect(() => {
+    if (
+      Platform.OS !== 'web' &&
+      wantPlayingRef.current &&
+      status.isLoaded &&
+      !status.playing &&
+      !status.didJustFinish &&
+      !status.error
+    ) {
+      try {
+        player.play();
+      } catch {
+        // Ignore transient native player errors
+      }
+    }
+  }, [player, status.didJustFinish, status.error, status.isLoaded, status.playing]);
+
+  // Recover from native asset resolution errors and surface diagnostics if playback fails
+  useEffect(() => {
+    if (!status.error || !wantPlayingRef.current) return;
+    const source = currentSourceRef.current;
+    if (
+      Platform.OS !== 'web' &&
+      typeof source === 'number' &&
+      !didAssetFallbackRef.current
+    ) {
+      didAssetFallbackRef.current = true;
+      let active = true;
+      Asset.fromModule(source)
+        .downloadAsync()
+        .then((asset) => {
+          if (!active || !wantPlayingRef.current) return;
+          const fallbackUri = asset.localUri ?? asset.uri;
+          if (fallbackUri) {
+            player.replace({ uri: fallbackUri });
+            player.play();
+          }
+        })
+        .catch(() => {
+          if (active) {
+            showToast(`Audio error: ${status.error}`);
+          }
+        });
+      return () => {
+        active = false;
+      };
+    }
+    showToast(`Audio error: ${status.error}`);
+    return undefined;
+  }, [player, showToast, status.error]);
 
   // A-B chorus loop enforcement
   useEffect(() => {
@@ -739,6 +814,7 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
         addListenedSeconds(1);
       }
       if (sleepTimerEndsAt !== null && Date.now() >= sleepTimerEndsAt) {
+        wantPlayingRef.current = false;
         player.pause();
         setSleepTimerEndsAt(null);
       }
