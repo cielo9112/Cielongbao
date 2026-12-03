@@ -1,6 +1,7 @@
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useEffect } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { memo, useCallback } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Animated, {
   cancelAnimation,
@@ -14,7 +15,8 @@ import Animated, {
 
 import { CloudberryGradients } from '@/constants/theme';
 
-const SNOOPY_SLEEP = require('@/assets/images/snoopy-sleep.png');
+const SNOOPY_CLOUD = require('@/assets/images/snoopy-cloud.png');
+const SNOOPY_HEADPHONES = require('@/assets/images/snoopy-headphones.png');
 const SNOOPY_HUG = require('@/assets/images/snoopy-hug.png');
 const SNOOPY_THINK = require('@/assets/images/snoopy-think.png');
 
@@ -23,74 +25,93 @@ type BackdropVariant = 'home' | 'search' | 'library' | 'detail';
 type BlueOmbreBackdropProps = {
   variant?: BackdropVariant;
   accentTint?: string;
+  customGradient?: readonly [string, string, string, string, string];
   hideSnoopy?: boolean;
 };
 
-export function BlueOmbreBackdrop({
-  variant = 'home',
-  accentTint,
-  hideSnoopy = false,
-}: BlueOmbreBackdropProps) {
+const FloatingSnoopyBackdrop = memo(function FloatingSnoopyBackdrop({
+  variant,
+}: {
+  variant: BackdropVariant;
+}) {
   const driftY = useSharedValue(0);
 
-  useEffect(() => {
-    driftY.set(
-      withRepeat(
-        withSequence(
-          withTiming(-6, { duration: 3400, easing: Easing.inOut(Easing.ease) }),
-          withTiming(0, { duration: 3400, easing: Easing.inOut(Easing.ease) }),
+  useFocusEffect(
+    useCallback(() => {
+      driftY.set(
+        withRepeat(
+          withSequence(
+            withTiming(-6, { duration: 3400, easing: Easing.inOut(Easing.ease) }),
+            withTiming(0, { duration: 3400, easing: Easing.inOut(Easing.ease) }),
+          ),
+          -1,
+          false,
         ),
-        -1,
-        false,
-      ),
-    );
-    return () => {
-      cancelAnimation(driftY);
-    };
-  }, [driftY]);
+      );
+      return () => {
+        cancelAnimation(driftY);
+      };
+    }, [driftY]),
+  );
 
   const floatStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: driftY.value }],
   }));
 
-  const gradientColors = accentTint
-    ? (['#FFFFFF', '#F3F9FF', accentTint, '#8CC8FA'] as const)
-    : CloudberryGradients.appBackdrop;
+  if (variant === 'home') {
+    return (
+      <Animated.View style={[styles.homeSnoopyWrap, floatStyle]}>
+        <Image source={SNOOPY_CLOUD} style={styles.homeSnoopy} contentFit="contain" />
+      </Animated.View>
+    );
+  }
+  if (variant === 'search') {
+    return (
+      <Animated.View style={[styles.cornerThinkWrap, floatStyle]}>
+        <Image source={SNOOPY_THINK} style={styles.cornerThink} contentFit="contain" />
+      </Animated.View>
+    );
+  }
+  if (variant === 'library') {
+    return (
+      <Animated.View style={[styles.cornerHugWrap, floatStyle]}>
+        <Image source={SNOOPY_HUG} style={styles.cornerHug} contentFit="contain" />
+      </Animated.View>
+    );
+  }
+  return (
+    <Animated.View style={[styles.detailSnoopyWrap, floatStyle]}>
+      <Image source={SNOOPY_HEADPHONES} style={styles.detailSnoopy} contentFit="contain" />
+    </Animated.View>
+  );
+});
+
+export const BlueOmbreBackdrop = memo(function BlueOmbreBackdrop({
+  variant = 'home',
+  accentTint,
+  customGradient,
+  hideSnoopy = false,
+}: BlueOmbreBackdropProps) {
+  const gradientColors =
+    customGradient ??
+    (accentTint
+      ? (['#FFFFFF', '#F3F9FF', accentTint, '#8CC8FA'] as const)
+      : CloudberryGradients.appBackdrop);
 
   return (
     <View style={styles.container} pointerEvents="none">
       <LinearGradient
         colors={gradientColors}
-        locations={accentTint ? [0, 0.3, 0.7, 1] : [0, 0.25, 0.55, 0.82, 1]}
+        locations={
+          customGradient || !accentTint ? [0, 0.25, 0.55, 0.82, 1] : [0, 0.3, 0.7, 1]
+        }
         style={StyleSheet.absoluteFill}
       />
 
-      {!hideSnoopy && variant === 'home' && (
-        <Animated.View style={[styles.homeSnoopyWrap, floatStyle]}>
-          <Image source={SNOOPY_SLEEP} style={styles.homeSnoopy} contentFit="contain" />
-        </Animated.View>
-      )}
-
-      {!hideSnoopy && variant === 'search' && (
-        <Animated.View style={[styles.cornerThinkWrap, floatStyle]}>
-          <Image source={SNOOPY_THINK} style={styles.cornerThink} contentFit="contain" />
-        </Animated.View>
-      )}
-
-      {!hideSnoopy && variant === 'library' && (
-        <Animated.View style={[styles.cornerHugWrap, floatStyle]}>
-          <Image source={SNOOPY_HUG} style={styles.cornerHug} contentFit="contain" />
-        </Animated.View>
-      )}
-
-      {!hideSnoopy && variant === 'detail' && (
-        <Animated.View style={[styles.detailSnoopyWrap, floatStyle]}>
-          <Image source={SNOOPY_SLEEP} style={styles.detailSnoopy} contentFit="contain" />
-        </Animated.View>
-      )}
+      {!hideSnoopy && <FloatingSnoopyBackdrop variant={variant} />}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: {
@@ -135,11 +156,11 @@ const styles = StyleSheet.create({
   },
   detailSnoopyWrap: {
     position: 'absolute',
-    top: 56,
+    top: 52,
     right: 16,
-    width: 96,
-    height: 44,
-    opacity: 0.32,
+    width: 56,
+    height: 68,
+    opacity: 0.36,
   },
   detailSnoopy: {
     width: '100%',

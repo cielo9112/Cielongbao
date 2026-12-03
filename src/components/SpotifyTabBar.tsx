@@ -2,11 +2,16 @@ import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
 import type { BottomTabBarProps } from 'expo-router/js-tabs';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
+import { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
+  cancelAnimation,
+  Easing,
   useAnimatedStyle,
   useSharedValue,
+  withSequence,
   withSpring,
+  withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -50,6 +55,24 @@ function AnimatedTabItem({
 }) {
   const scale = useSharedValue(1);
   const translateY = useSharedValue(0);
+  const wasFocusedRef = useRef(isFocused);
+
+  useEffect(() => {
+    if (isFocused && !wasFocusedRef.current) {
+      cancelAnimation(scale);
+      scale.set(
+        withSequence(
+          withTiming(0.9, { duration: 60 }),
+          withTiming(1.08, { duration: 120, easing: Easing.out(Easing.cubic) }),
+          withTiming(1, { duration: 130, easing: Easing.out(Easing.cubic) }),
+        ),
+      );
+    }
+    wasFocusedRef.current = isFocused;
+    return () => {
+      cancelAnimation(scale);
+    };
+  }, [isFocused, scale]);
 
   const animStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }, { translateY: translateY.value }],
@@ -58,14 +81,22 @@ function AnimatedTabItem({
   return (
     <Pressable
       onPress={onPress}
-      onHoverIn={() => {
-        scale.set(withSpring(1.07, { damping: 14, stiffness: 280 }));
-        translateY.set(withSpring(-2, { damping: 14, stiffness: 280 }));
-      }}
-      onHoverOut={() => {
-        scale.set(withSpring(1, { damping: 14, stiffness: 260 }));
-        translateY.set(withSpring(0, { damping: 14, stiffness: 260 }));
-      }}
+      onHoverIn={
+        Platform.OS === 'web'
+          ? () => {
+              scale.set(withSpring(1.07, { damping: 14, stiffness: 280 }));
+              translateY.set(withSpring(-2, { damping: 14, stiffness: 280 }));
+            }
+          : undefined
+      }
+      onHoverOut={
+        Platform.OS === 'web'
+          ? () => {
+              scale.set(withSpring(1, { damping: 14, stiffness: 260 }));
+              translateY.set(withSpring(0, { damping: 14, stiffness: 260 }));
+            }
+          : undefined
+      }
       onPressIn={() => {
         scale.set(withSpring(0.9, { damping: 12, stiffness: 340 }));
       }}
@@ -82,23 +113,54 @@ function AnimatedTabItem({
           tintColor={isFocused ? CloudberryColors.primaryBright : CloudberryColors.textSecondary}
         />
         <Text style={[styles.tabLabel, isFocused && styles.tabLabelActive]}>{label}</Text>
-        {isFocused && <View style={styles.activeDot} />}
       </Animated.View>
     </Pressable>
   );
 }
 
+const INDICATOR_WIDTH = 22;
+
 export function SpotifyTabBar({ state, descriptors, emitter, navigateToTab }: BottomTabBarProps) {
   const insets = useSafeAreaInsets();
   const bottomPad = Math.max(insets.bottom, 6);
+  const [rowWidth, setRowWidth] = useState(0);
+  const indicatorX = useSharedValue(0);
+  const indicatorInitRef = useRef(false);
+
+  const tabCount = Math.max(1, state.routes.length);
+
+  useEffect(() => {
+    if (rowWidth <= 0) return;
+    const tabWidth = rowWidth / tabCount;
+    const targetX = state.index * tabWidth + (tabWidth - INDICATOR_WIDTH) / 2;
+    if (!indicatorInitRef.current) {
+      indicatorInitRef.current = true;
+      indicatorX.set(targetX);
+    } else {
+      indicatorX.set(withSpring(targetX, { damping: 20, stiffness: 260, mass: 0.85 }));
+    }
+  }, [indicatorX, rowWidth, state.index, tabCount]);
+
+  const indicatorStyle = useAnimatedStyle(() => ({
+    opacity: rowWidth > 0 ? 1 : 0,
+    transform: [{ translateX: indicatorX.value }],
+  }));
 
   return (
     <View style={[styles.outer, { paddingBottom: bottomPad }]}>
-      <BlurView intensity={75} tint="light" style={StyleSheet.absoluteFill} />
-      <View style={[StyleSheet.absoluteFill, styles.tintOverlay]} />
+      {Platform.OS === 'ios' && (
+        <BlurView intensity={75} tint="light" style={StyleSheet.absoluteFill} />
+      )}
+      <View
+        style={[
+          StyleSheet.absoluteFill,
+          Platform.OS === 'ios' ? styles.tintOverlay : styles.solidOverlay,
+        ]}
+      />
       <View style={styles.topBorder} />
 
-      <View style={styles.row}>
+      <View style={styles.row} onLayout={(e) => setRowWidth(e.nativeEvent.layout.width)}>
+        <Animated.View pointerEvents="none" style={[styles.slidingIndicator, indicatorStyle]} />
         {state.routes.map((route, index) => {
           const isFocused = state.index === index;
           const config = TAB_CONFIG[route.name] ?? {
@@ -150,15 +212,28 @@ const styles = StyleSheet.create({
   tintOverlay: {
     backgroundColor: CloudberryColors.tabBar,
   },
+  solidOverlay: {
+    backgroundColor: 'rgba(246, 251, 255, 0.97)',
+  },
   topBorder: {
     height: 1,
     backgroundColor: CloudberryColors.border,
   },
   row: {
+    position: 'relative',
     height: TAB_BAR_HEIGHT,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-around',
+  },
+  slidingIndicator: {
+    position: 'absolute',
+    left: 0,
+    bottom: 6,
+    width: INDICATOR_WIDTH,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: CloudberryColors.primaryBright,
   },
   tabButton: {
     flex: 1,
@@ -179,12 +254,5 @@ const styles = StyleSheet.create({
   tabLabelActive: {
     fontFamily: FontFamily.bold,
     color: CloudberryColors.primaryBright,
-  },
-  activeDot: {
-    width: 14,
-    height: 2.5,
-    borderRadius: 2,
-    backgroundColor: CloudberryColors.primaryBright,
-    marginTop: 1,
   },
 });

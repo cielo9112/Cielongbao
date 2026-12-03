@@ -1,11 +1,9 @@
 import { Image } from 'expo-image';
 import { SymbolView } from 'expo-symbols';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   KeyboardAvoidingView,
-  Modal,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -14,16 +12,18 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AnimatedBottomSheet } from '@/components/AnimatedSheetModal';
+import { ColorPickerPanel } from '@/components/ColorPickerPanel';
 import { SpringPressable } from '@/components/SpringPressable';
 import { CloudberryColors, FontFamily, Radius, Spacing } from '@/constants/theme';
 import { useLibrary } from '@/context/LibraryContext';
-import { usePlayer } from '@/context/PlayerContext';
+import { usePlayerActions, usePlayerUI } from '@/context/PlayerContext';
+import type { Track } from '@/types/music';
 import { pickPlaylistImage } from '@/utils/pickPlaylistImage';
+import { buildPlaylistTheme, CURATED_PLAYLIST_COLORS } from '@/utils/playlistTheme';
 
-const PLAYLIST_COLORS = ['#3898EC', '#60A5FA', '#1C7ED6', '#74C0FC', '#4DABF7', '#228BE6'];
-
-export function AddToPlaylistModal() {
-  const { addToPlaylistTrack, closeAddToPlaylist, showToast } = usePlayer();
+function AddToPlaylistModalContent({ addToPlaylistTrack }: { addToPlaylistTrack: Track }) {
+  const { closeAddToPlaylist, showToast } = usePlayerActions();
   const {
     customPlaylists,
     createPlaylist,
@@ -33,12 +33,13 @@ export function AddToPlaylistModal() {
   const insets = useSafeAreaInsets();
 
   const [newName, setNewName] = useState('');
-  const [selectedColor, setSelectedColor] = useState(PLAYLIST_COLORS[0]);
+  const [selectedColor, setSelectedColor] = useState<string>(CURATED_PLAYLIST_COLORS[0]);
   const [newArtwork, setNewArtwork] = useState<string | undefined>(undefined);
 
-  if (!addToPlaylistTrack) return null;
+  const previewTheme = useMemo(() => buildPlaylistTheme(selectedColor), [selectedColor]);
 
   const handleClose = () => {
+    setSelectedColor(CURATED_PLAYLIST_COLORS[0]);
     setNewArtwork(undefined);
     closeAddToPlaylist();
   };
@@ -54,20 +55,14 @@ export function AddToPlaylistModal() {
     createPlaylist(clean, selectedColor, addToPlaylistTrack, newArtwork);
     showToast(`Created "${clean}" & added track`);
     setNewName('');
+    setSelectedColor(CURATED_PLAYLIST_COLORS[0]);
     setNewArtwork(undefined);
     closeAddToPlaylist();
   };
 
   return (
-    <Modal
-      visible={Boolean(addToPlaylistTrack)}
-      animationType="slide"
-      transparent
-      statusBarTranslucent
-      navigationBarTranslucent
-      onRequestClose={handleClose}>
-      <View style={styles.backdrop}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={handleClose} />
+    <AnimatedBottomSheet onClose={handleClose} maxHeight="82%">
+      {(requestClose) => (
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={styles.keyboardSheetWrap}>
@@ -76,138 +71,142 @@ export function AddToPlaylistModal() {
               styles.sheet,
               { paddingBottom: Math.max(insets.bottom, 16) + 12 },
             ]}>
-          <View style={styles.handle} />
-          <View style={styles.header}>
-            <Text style={styles.title}>Add to Playlist</Text>
-            <SpringPressable onPress={handleClose} style={styles.closeBtn}>
-              <SymbolView
-                name={{ ios: 'xmark', android: 'close', web: 'close' }}
-                size={18}
-                tintColor={CloudberryColors.text}
-              />
-            </SpringPressable>
-          </View>
-
-          <View style={styles.createBox}>
-            <Text style={styles.sectionLabel}>NEW PLAYLIST</Text>
-            <View style={styles.inputRow}>
-              <SpringPressable
-                onPress={handlePickPhoto}
-                hoverScale={1.05}
-                style={styles.photoThumbBtn}
-                accessibilityLabel="Pick playlist cover picture">
-                {newArtwork ? (
-                  <Image source={{ uri: newArtwork }} style={styles.photoThumbImg} contentFit="cover" />
-                ) : (
-                  <SymbolView
-                    name={{ ios: 'photo.on.rectangle.angled', android: 'add_photo_alternate', web: 'add_photo_alternate' }}
-                    size={18}
-                    tintColor={CloudberryColors.primaryBright}
-                  />
-                )}
-              </SpringPressable>
-              <TextInput
-                value={newName}
-                onChangeText={setNewName}
-                placeholder="Playlist name..."
-                placeholderTextColor={CloudberryColors.textMuted}
-                style={styles.input}
-                returnKeyType="done"
-                onSubmitEditing={handleCreate}
-              />
-              <SpringPressable
-                onPress={handleCreate}
-                style={[styles.createBtn, !newName.trim() && styles.disabled]}>
-                <Text style={styles.createBtnText}>Create</Text>
-              </SpringPressable>
-            </View>
-            <View style={styles.colorRow}>
-              {PLAYLIST_COLORS.map((color) => (
-                <Pressable
-                  key={color}
-                  onPress={() => setSelectedColor(color)}
-                  style={[
-                    styles.colorSwatch,
-                    { backgroundColor: color },
-                    selectedColor === color && styles.colorSwatchActive,
-                  ]}
+            <View style={styles.handle} />
+            <View style={styles.header}>
+              <Text style={styles.title}>Add to Playlist</Text>
+              <SpringPressable onPress={requestClose} style={styles.closeBtn}>
+                <SymbolView
+                  name={{ ios: 'xmark', android: 'close', web: 'close' }}
+                  size={18}
+                  tintColor={CloudberryColors.text}
                 />
-              ))}
+              </SpringPressable>
             </View>
-          </View>
 
-          <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.list}>
-            <Text style={styles.sectionLabel}>YOUR PLAYLISTS</Text>
-            {customPlaylists.length === 0 ? (
-              <Text style={styles.emptyText}>
-                You haven&apos;t created any playlists yet. Create one above!
-              </Text>
-            ) : (
-              customPlaylists.map((playlist) => {
-                const alreadyIn = playlist.tracks.some((t) => t.id === addToPlaylistTrack.id);
-                return (
-                  <SpringPressable
-                    key={playlist.id}
-                    onPress={() => {
-                      if (alreadyIn) {
-                        removeTrackFromPlaylist(playlist.id, addToPlaylistTrack.id);
-                        showToast(`Removed from "${playlist.title}"`);
-                      } else {
-                        addTrackToPlaylist(playlist.id, addToPlaylistTrack);
-                        showToast(`Added to "${playlist.title}"`);
-                      }
-                    }}
-                    hoverScale={1.01}
-                    hoverLift={-1}
-                    style={styles.row}>
-                    {playlist.artwork ? (
-                      <Image
-                        source={{ uri: playlist.artwork }}
-                        style={styles.thumb}
-                        contentFit="cover"
-                      />
-                    ) : (
-                      <View
-                        style={[
-                          styles.thumbFallback,
-                          { backgroundColor: playlist.gradientColors[0] },
-                        ]}>
-                        <SymbolView
-                          name={{ ios: 'music.note.list', android: 'queue_music', web: 'queue_music' }}
-                          size={18}
-                          tintColor="#FFFFFF"
-                        />
-                      </View>
-                    )}
-
-                    <View style={styles.meta}>
-                      <Text style={styles.playlistTitle} numberOfLines={1}>
-                        {playlist.title}
-                      </Text>
-                      <Text style={styles.playlistSub}>
-                        {playlist.tracks.length} song{playlist.tracks.length === 1 ? '' : 's'}
-                      </Text>
-                    </View>
-
+            <View style={styles.createBox}>
+              <Text style={styles.sectionLabel}>NEW PLAYLIST</Text>
+              <View style={styles.inputRow}>
+                <SpringPressable
+                  onPress={handlePickPhoto}
+                  hoverScale={1.05}
+                  style={styles.photoThumbBtn}
+                  accessibilityLabel="Pick playlist cover picture">
+                  {newArtwork ? (
+                    <Image source={{ uri: newArtwork }} style={styles.photoThumbImg} contentFit="cover" />
+                  ) : (
                     <SymbolView
-                      name={
-                        alreadyIn
-                          ? { ios: 'checkmark.circle.fill', android: 'check_circle', web: 'check_circle' }
-                          : { ios: 'plus', android: 'add', web: 'add' }
-                      }
-                      size={22}
-                      tintColor={alreadyIn ? CloudberryColors.primaryBright : CloudberryColors.textSecondary}
+                      name={{ ios: 'photo.on.rectangle.angled', android: 'add_photo_alternate', web: 'add_photo_alternate' }}
+                      size={18}
+                      tintColor={CloudberryColors.primaryBright}
                     />
-                  </SpringPressable>
-                );
-              })
-            )}
-          </ScrollView>
+                  )}
+                </SpringPressable>
+                <TextInput
+                  value={newName}
+                  onChangeText={setNewName}
+                  placeholder="Playlist name..."
+                  placeholderTextColor={CloudberryColors.textMuted}
+                  style={styles.input}
+                  returnKeyType="done"
+                  onSubmitEditing={handleCreate}
+                />
+                <SpringPressable
+                  onPress={handleCreate}
+                  style={[
+                    styles.createBtn,
+                    { backgroundColor: previewTheme.accent },
+                    !newName.trim() && styles.disabled,
+                  ]}>
+                  <Text style={[styles.createBtnText, { color: previewTheme.onAccent }]}>
+                    Create
+                  </Text>
+                </SpringPressable>
+              </View>
+              <ColorPickerPanel value={selectedColor} onChange={setSelectedColor} compact />
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.list}>
+              <Text style={styles.sectionLabel}>YOUR PLAYLISTS</Text>
+              {customPlaylists.length === 0 ? (
+                <Text style={styles.emptyText}>
+                  You haven&apos;t created any playlists yet. Create one above!
+                </Text>
+              ) : (
+                customPlaylists.map((playlist) => {
+                  const alreadyIn = playlist.tracks.some((t) => t.id === addToPlaylistTrack.id);
+                  return (
+                    <SpringPressable
+                      key={playlist.id}
+                      onPress={() => {
+                        if (alreadyIn) {
+                          removeTrackFromPlaylist(playlist.id, addToPlaylistTrack.id);
+                          showToast(`Removed from "${playlist.title}"`);
+                        } else {
+                          addTrackToPlaylist(playlist.id, addToPlaylistTrack);
+                          showToast(`Added to "${playlist.title}"`);
+                        }
+                      }}
+                      hoverScale={1.01}
+                      hoverLift={-1}
+                      style={styles.row}>
+                      {playlist.artwork ? (
+                        <Image
+                          source={{ uri: playlist.artwork }}
+                          style={styles.thumb}
+                          contentFit="cover"
+                        />
+                      ) : (
+                        <View
+                          style={[
+                            styles.thumbFallback,
+                            { backgroundColor: playlist.gradientColors[0] },
+                          ]}>
+                          <SymbolView
+                            name={{ ios: 'music.note.list', android: 'queue_music', web: 'queue_music' }}
+                            size={18}
+                            tintColor={
+                              playlist.themeColor
+                                ? buildPlaylistTheme(playlist.themeColor).onAccent
+                                : '#FFFFFF'
+                            }
+                          />
+                        </View>
+                      )}
+
+                      <View style={styles.meta}>
+                        <Text style={styles.playlistTitle} numberOfLines={1}>
+                          {playlist.title}
+                        </Text>
+                        <Text style={styles.playlistSub}>
+                          {playlist.tracks.length} song{playlist.tracks.length === 1 ? '' : 's'}
+                        </Text>
+                      </View>
+
+                      <SymbolView
+                        name={
+                          alreadyIn
+                            ? { ios: 'checkmark.circle.fill', android: 'check_circle', web: 'check_circle' }
+                            : { ios: 'plus', android: 'add', web: 'add' }
+                        }
+                        size={22}
+                        tintColor={alreadyIn ? CloudberryColors.primaryBright : CloudberryColors.textSecondary}
+                      />
+                    </SpringPressable>
+                  );
+                })
+              )}
+            </ScrollView>
           </View>
         </KeyboardAvoidingView>
-      </View>
-    </Modal>
+      )}
+    </AnimatedBottomSheet>
   );
+}
+
+export function AddToPlaylistModal() {
+  const { addToPlaylistTrack } = usePlayerUI();
+  if (!addToPlaylistTrack) return null;
+  return <AddToPlaylistModalContent addToPlaylistTrack={addToPlaylistTrack} />;
 }
 
 const styles = StyleSheet.create({
@@ -317,20 +316,6 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 13.5,
     fontWeight: '700',
-  },
-  colorRow: {
-    flexDirection: 'row',
-    gap: 10,
-    paddingTop: 2,
-  },
-  colorSwatch: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-  },
-  colorSwatchActive: {
-    borderWidth: 2.5,
-    borderColor: CloudberryColors.ink,
   },
   list: {
     gap: Spacing.two,

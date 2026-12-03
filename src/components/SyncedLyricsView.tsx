@@ -1,4 +1,5 @@
-import { type ComponentRef, useEffect, useRef } from 'react';
+import { Image } from 'expo-image';
+import { type ComponentRef, memo, useCallback, useEffect, useRef } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -19,28 +20,32 @@ import Animated, {
 import { FontFamily, Spacing } from '@/constants/theme';
 import type { LyricLine, LyricsResult } from '@/types/music';
 
+const SNOOPY_HEADPHONES = require('@/assets/images/snoopy-headphones.png');
+
 type ScrollViewRef = ComponentRef<typeof ScrollView>;
 
 type AnimatedLyricLineProps = {
+  index: number;
   line: LyricLine;
   isActive: boolean;
   isPast: boolean;
   mode: 'compact' | 'full';
-  onPress: () => void;
-  onMeasureY: (y: number) => void;
+  onSeekLine: (timeSec: number) => void;
+  onMeasureLine: (index: number, y: number) => void;
 };
 
 const UPCOMING_COLOR = 'rgba(10, 32, 62, 0.50)';
 const ACTIVE_COLOR = 'rgba(255, 255, 255, 1)';
 const PAST_COLOR = 'rgba(255, 255, 255, 0.68)';
 
-function AnimatedLyricLine({
+const AnimatedLyricLine = memo(function AnimatedLyricLine({
+  index,
   line,
   isActive,
   isPast,
   mode,
-  onPress,
-  onMeasureY,
+  onSeekLine,
+  onMeasureLine,
 }: AnimatedLyricLineProps) {
   const activeScale = useSharedValue(isActive ? 1.07 : 1);
   const colorStage = useSharedValue(isActive ? 1 : isPast ? 2 : 0);
@@ -75,8 +80,8 @@ function AnimatedLyricLine({
 
   return (
     <Pressable
-      onLayout={(e) => onMeasureY(e.nativeEvent.layout.y)}
-      onPress={onPress}
+      onLayout={(e) => onMeasureLine(index, e.nativeEvent.layout.y)}
+      onPress={() => onSeekLine(line.timeSec)}
       style={Platform.OS === 'web' ? styles.webCursor : undefined}>
       <Animated.View
         style={[
@@ -93,7 +98,7 @@ function AnimatedLyricLine({
       </Animated.View>
     </Pressable>
   );
-}
+});
 
 type SyncedLyricsViewProps = {
   lyrics: LyricsResult | null;
@@ -104,7 +109,7 @@ type SyncedLyricsViewProps = {
   bottomPadding?: number;
 };
 
-export function SyncedLyricsView({
+export const SyncedLyricsView = memo(function SyncedLyricsView({
   lyrics,
   loading,
   currentTime,
@@ -136,6 +141,10 @@ export function SyncedLyricsView({
     });
   }, [activeIndex, mode]);
 
+  const handleMeasureLine = useCallback((idx: number, y: number) => {
+    lineOffsetsRef.current[idx] = y;
+  }, []);
+
   if (loading) {
     return (
       <View style={styles.statusBox}>
@@ -148,6 +157,7 @@ export function SyncedLyricsView({
   if (lyrics?.instrumental) {
     return (
       <View style={styles.statusBox}>
+        <Image source={SNOOPY_HEADPHONES} style={styles.statusSnoopy} contentFit="contain" />
         <Text style={styles.statusText}>Instrumental track — enjoy the sound.</Text>
       </View>
     );
@@ -171,6 +181,7 @@ export function SyncedLyricsView({
     }
     return (
       <View style={styles.statusBox}>
+        <Image source={SNOOPY_HEADPHONES} style={styles.statusSnoopy} contentFit="contain" />
         <Text style={styles.statusText}>No synced lyrics found for this track yet.</Text>
       </View>
     );
@@ -189,19 +200,18 @@ export function SyncedLyricsView({
       {syncedLines.map((line, i) => (
         <AnimatedLyricLine
           key={`${line.timeSec}-${i}`}
+          index={i}
           line={line}
           isActive={i === activeIndex}
           isPast={i < activeIndex}
           mode={mode}
-          onPress={() => onSeekToLine(line.timeSec)}
-          onMeasureY={(y) => {
-            lineOffsetsRef.current[i] = y;
-          }}
+          onSeekLine={onSeekToLine}
+          onMeasureLine={handleMeasureLine}
         />
       ))}
     </ScrollView>
   );
-}
+});
 
 const styles = StyleSheet.create({
   webCursor: {
@@ -248,6 +258,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: Spacing.two,
     paddingVertical: Spacing.two,
+  },
+  statusSnoopy: {
+    width: 40,
+    height: 40,
   },
   statusText: {
     fontFamily: FontFamily.semibold,

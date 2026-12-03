@@ -1,13 +1,15 @@
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
-import { Modal, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AnimatedBottomSheet } from '@/components/AnimatedSheetModal';
 import { SpringPressable } from '@/components/SpringPressable';
 import { CloudberryColors, FontFamily, Radius, Spacing } from '@/constants/theme';
-import { useLibrary } from '@/context/LibraryContext';
-import { usePlayer } from '@/context/PlayerContext';
+import { useLikedTracks } from '@/context/LibraryContext';
+import { usePlayerActions, usePlayerUI } from '@/context/PlayerContext';
+import type { Track } from '@/types/music';
 
 type OptionRow = {
   id: string;
@@ -17,20 +19,17 @@ type OptionRow = {
   onPress: () => void;
 };
 
-export function TrackOptionsSheet() {
+function TrackOptionsSheetContent({ trackMenuTrack }: { trackMenuTrack: Track }) {
   const {
-    trackMenuTrack,
     closeTrackMenu,
     playNextInQueue,
     addToQueue,
     openAddToPlaylist,
     closePlayer,
     showToast,
-  } = usePlayer();
-  const { isLiked, toggleLike, attachLocalAudioToTrack } = useLibrary();
+  } = usePlayerActions();
+  const { isLiked, toggleLike } = useLikedTracks();
   const insets = useSafeAreaInsets();
-
-  if (!trackMenuTrack) return null;
 
   const liked = isLiked(trackMenuTrack.id);
 
@@ -77,19 +76,6 @@ export function TrackOptionsSheet() {
       },
     },
     {
-      id: 'attach-audio',
-      label: 'Attach Full Audio File (MP3/M4A)',
-      symbol: { ios: 'folder.badge.plus', android: 'upload_file', web: 'upload_file' },
-      onPress: async () => {
-        const targetId = trackMenuTrack.id;
-        closeTrackMenu();
-        const uri = await attachLocalAudioToTrack(targetId);
-        if (uri) {
-          showToast('Full audio file attached!');
-        }
-      },
-    },
-    {
       id: 'artist',
       label: `Go to Artist (${trackMenuTrack.artist})`,
       symbol: { ios: 'person.fill', android: 'person', web: 'person' },
@@ -124,33 +110,9 @@ export function TrackOptionsSheet() {
     });
   }
 
-  options.push({
-    id: 'share',
-    label: 'Share Track',
-    symbol: { ios: 'square.and.arrow.up', android: 'share', web: 'share' },
-    onPress: async () => {
-      const t = trackMenuTrack;
-      closeTrackMenu();
-      try {
-        await Share.share({
-          message: `Check out "${t.title}" by ${t.artist} on Cloudberry`,
-        });
-      } catch {
-        // Ignore cancelled share
-      }
-    },
-  });
-
   return (
-    <Modal
-      visible={Boolean(trackMenuTrack)}
-      animationType="slide"
-      transparent
-      statusBarTranslucent
-      navigationBarTranslucent
-      onRequestClose={closeTrackMenu}>
-      <View style={styles.backdrop}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={closeTrackMenu} />
+    <AnimatedBottomSheet onClose={closeTrackMenu}>
+      {() => (
         <View
           style={[
             styles.sheet,
@@ -208,9 +170,15 @@ export function TrackOptionsSheet() {
             ))}
           </View>
         </View>
-      </View>
-    </Modal>
+      )}
+    </AnimatedBottomSheet>
   );
+}
+
+export function TrackOptionsSheet() {
+  const { trackMenuTrack } = usePlayerUI();
+  if (!trackMenuTrack) return null;
+  return <TrackOptionsSheetContent trackMenuTrack={trackMenuTrack} />;
 }
 
 const styles = StyleSheet.create({

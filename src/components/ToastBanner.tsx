@@ -1,17 +1,20 @@
 import { BlurView } from 'expo-blur';
-import { SymbolView } from 'expo-symbols';
-import { StyleSheet, Text, View } from 'react-native';
+import { Image } from 'expo-image';
+import { Platform, StyleSheet, Text, View } from 'react-native';
 import Animated, { FadeInUp, FadeOutUp } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { CloudberryColors, FontFamily, Radius, Spacing } from '@/constants/theme';
-import { usePlayer } from '@/context/PlayerContext';
+import { usePlayerUI } from '@/context/PlayerContext';
 
-export function ToastBanner() {
-  const { toastMessage } = usePlayer();
+const SNOOPY_HEART = require('@/assets/images/snoopy-heart.png');
+const SNOOPY_HEADPHONES = require('@/assets/images/snoopy-headphones.png');
+
+function ToastBannerContent({ toastMessage }: { toastMessage: string }) {
   const insets = useSafeAreaInsets();
-
-  if (!toastMessage) return null;
+  const lower = toastMessage.toLowerCase();
+  const snoopySource =
+    lower.includes('liked') || lower.includes('love') ? SNOOPY_HEART : SNOOPY_HEADPHONES;
 
   return (
     <Animated.View
@@ -20,19 +23,28 @@ export function ToastBanner() {
       pointerEvents="none"
       style={[styles.wrapper, { top: Math.max(insets.top, 12) + 8 }]}>
       <View style={styles.pill}>
-        <BlurView intensity={75} tint="light" style={StyleSheet.absoluteFill} />
-        <View style={[StyleSheet.absoluteFill, styles.tint]} />
-        <SymbolView
-          name={{ ios: 'sparkles', android: 'auto_awesome', web: 'auto_awesome' }}
-          size={14}
-          tintColor={CloudberryColors.primaryBright}
+        {Platform.OS === 'ios' && (
+          <BlurView intensity={75} tint="light" style={StyleSheet.absoluteFill} />
+        )}
+        <View
+          style={[
+            StyleSheet.absoluteFill,
+            Platform.OS === 'ios' ? styles.tint : styles.solidTint,
+          ]}
         />
+        <Image source={snoopySource} style={styles.miniSnoopy} contentFit="contain" />
         <Text style={styles.text} numberOfLines={1}>
           {toastMessage}
         </Text>
       </View>
     </Animated.View>
   );
+}
+
+export function ToastBanner() {
+  const { toastMessage } = usePlayerUI();
+  if (!toastMessage) return null;
+  return <ToastBannerContent toastMessage={toastMessage} />;
 }
 
 const styles = StyleSheet.create({
@@ -46,9 +58,10 @@ const styles = StyleSheet.create({
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    gap: 8,
+    paddingLeft: 12,
+    paddingRight: 16,
+    paddingVertical: 8,
     borderRadius: Radius.pill,
     borderWidth: 1,
     borderColor: CloudberryColors.border,
@@ -59,8 +72,15 @@ const styles = StyleSheet.create({
     shadowRadius: 14,
     elevation: 8,
   },
+  miniSnoopy: {
+    width: 22,
+    height: 22,
+  },
   tint: {
-    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+    backgroundColor: 'rgba(255, 255, 255, 0.90)',
+  },
+  solidTint: {
+    backgroundColor: 'rgba(255, 255, 255, 0.97)',
   },
   text: {
     fontFamily: FontFamily.bold,

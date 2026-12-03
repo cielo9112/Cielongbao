@@ -2,20 +2,23 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 import Animated, {
+  Easing,
   Extrapolation,
   interpolate,
   useAnimatedScrollHandler,
   useAnimatedStyle,
   useSharedValue,
+  withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -30,20 +33,51 @@ import {
   Spacing,
 } from '@/constants/theme';
 import { useLibrary } from '@/context/LibraryContext';
-import { usePlayer } from '@/context/PlayerContext';
+import { usePlayerActions, usePlayerState } from '@/context/PlayerContext';
+import {
+  getDownloadedArtistProfile,
+  getDownloadedTracksForArtist,
+} from '@/data/downloadedArtists';
 import { fetchArtistProfile, type ArtistProfileData } from '@/services/musicApi';
+import type { Track } from '@/types/music';
+import { preloadTracksBatch } from '@/utils/audioPreload';
+
+const AnimatedFlatList = Animated.FlatList;
 
 export default function ArtistProfileScreen() {
-  const { name } = useLocalSearchParams<{ name: string }>();
+  const { name, downloadedOnly } = useLocalSearchParams<{
+    name: string;
+    downloadedOnly?: string;
+  }>();
   const insets = useSafeAreaInsets();
-  const { customPlaylists, isFollowingArtist, toggleFollowArtist } = useLibrary();
-  const { currentTrack, isPlaying, playTrack, togglePlayPause, openTrackMenu } = usePlayer();
+  const { customPlaylists } = useLibrary();
+  const { currentTrackId, isPlaying, shuffle } = usePlayerState();
+  const { playTrack, playShuffledList, togglePlayPause } = usePlayerActions();
 
-  const decodedName = decodeURIComponent(name ?? 'Artist');
+  const rawName = name ?? 'Artist';
+  let decodedName = rawName;
+  try {
+    decodedName = decodeURIComponent(rawName);
+  } catch {
+    decodedName = rawName;
+  }
+  const isDownloadedOnly = downloadedOnly === '1';
   const [profile, setProfile] = useState<ArtistProfileData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!isDownloadedOnly);
 
   const scrollY = useSharedValue(0);
+  const enterProgress = useSharedValue(Platform.OS === 'web' ? 0 : 1);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    enterProgress.set(withTiming(1, { duration: 220, easing: Easing.out(Easing.cubic) }));
+  }, [enterProgress]);
+
+  const webEnterStyle = useAnimatedStyle(() => ({
+    opacity: enterProgress.value,
+    transform: [{ translateY: interpolate(enterProgress.value, [0, 1], [16, 0]) }],
+  }));
+
   const scrollHandler = useAnimatedScrollHandler((event) => {
     scrollY.value = event.contentOffset.y;
   });
@@ -60,11 +94,19 @@ export default function ArtistProfileScreen() {
     ],
   }));
 
-  const playlistTracksForArtist = customPlaylists
-    .flatMap((p) => p.tracks)
-    .filter((t) => t.artist.toLowerCase().includes(decodedName.toLowerCase()));
+  const downloadedTracks = useMemo(
+    () => getDownloadedTracksForArtist(customPlaylists, decodedName),
+    [customPlaylists, decodedName],
+  );
+  const spotifyProfile = useMemo(
+    () => getDownloadedArtistProfile(decodedName),
+    [decodedName],
+  );
+  const displayName = spotifyProfile?.name ?? decodedName;
 
   useEffect(() => {
+    if (isDownloadedOnly) return;
+
     let active = true;
     async function load() {
       setLoading(true);
@@ -78,34 +120,257 @@ export default function ArtistProfileScreen() {
     return () => {
       active = false;
     };
-  }, [decodedName]);
+  }, [decodedName, isDownloadedOnly]);
 
-  const following = isFollowingArtist(decodedName);
-  const combinedTracks = [
-    ...playlistTracksForArtist,
-    ...(profile?.topTracks ?? []).filter(
-      (rt) => !playlistTracksForArtist.some((pt) => pt.title.toLowerCase() === rt.title.toLowerCase()),
-    ),
-  ];
-  const albums = profile?.albums ?? [];
-  const artwork = playlistTracksForArtist[0]?.artwork || profile?.artwork || '';
+  const combinedTracks = useMemo(
+    () => [
+      ...downloadedTracks,
+      ...(profile?.topTracks ?? []).filter(
+        (rt) =>
+          !downloadedTracks.some((pt) => pt.title.toLowerCase() === rt.title.toLowerCase()),
+      ),
+    ],
+    [downloadedTracks, profile?.topTracks],
+  );
+  const displayTracks = isDownloadedOnly ? downloadedTracks : combinedTracks;
+
+  useEffect(() => {
+    preloadTracksBatch(displayTracks, 2);
+  }, [displayTracks]);
+  const albums = useMemo(() => profile?.albums ?? [], [profile?.albums]);
+  const artwork = spotifyProfile?.artwork || profile?.artwork || downloadedTracks[0]?.artwork || '';
   const isArtistPlaying =
-    Boolean(currentTrack) && combinedTracks.some((t) => t.id === currentTrack?.id);
+    Boolean(currentTrackId) && displayTracks.some((t) => t.id === currentTrackId);
 
-  const handlePlayArtist = () => {
-    if (combinedTracks.length === 0) return;
+  const handlePlayArtist = useCallback(() => {
+    if (displayTracks.length === 0) return;
     if (isArtistPlaying) {
       togglePlayPause();
     } else {
-      playTrack(combinedTracks[0], combinedTracks, decodedName);
+      playTrack(displayTracks[0], displayTracks, displayName);
     }
-  };
+  }, [displayName, displayTracks, isArtistPlaying, playTrack, togglePlayPause]);
+
+  const handleShuffleArtist = useCallback(() => {
+    if (displayTracks.length === 0) return;
+    playShuffledList(displayTracks, displayName);
+  }, [displayName, displayTracks, playShuffledList]);
+
+  const handleTrackPress = useCallback(
+    (track: Track) => {
+      playTrack(track, displayTracks, displayName);
+    },
+    [displayName, displayTracks, playTrack],
+  );
 
   const bottomPadding =
-    Math.max(insets.bottom, 16) + (currentTrack ? MINI_PLAYER_HEIGHT + 24 : 24);
+    Math.max(insets.bottom, 16) + (currentTrackId ? MINI_PLAYER_HEIGHT + 24 : 24);
+  const profileGenre = profile?.genre;
+
+  const listHeader = useMemo(
+    () => (
+      <View>
+        {/* Collapsing Artist Banner */}
+        <View style={[styles.banner, { paddingTop: Math.max(insets.top, 10) + 48 }]}>
+          <LinearGradient colors={['#FFFFFF', '#BCE2FF']} style={StyleSheet.absoluteFill} />
+          {artwork ? (
+            <Animated.View style={[StyleSheet.absoluteFill, bannerImageStyle]}>
+              <Image
+                source={{ uri: artwork }}
+                style={styles.bannerImage}
+                contentFit="cover"
+                cachePolicy="memory-disk"
+                blurRadius={12}
+              />
+            </Animated.View>
+          ) : null}
+          <LinearGradient
+            colors={['rgba(255,255,255,0.18)', 'rgba(244,250,255,0.86)', '#F4FAFF']}
+            locations={[0, 0.72, 1]}
+            style={StyleSheet.absoluteFill}
+          />
+
+          <View style={styles.bannerContent}>
+            <View style={styles.avatarCircleWrap}>
+              {artwork ? (
+                <Image
+                  source={{ uri: artwork }}
+                  style={styles.avatarCircleImg}
+                  contentFit="cover"
+                  cachePolicy="memory-disk"
+                />
+              ) : (
+                <View style={styles.avatarCircleFallback}>
+                  <SymbolView
+                    name={{ ios: 'person.fill', android: 'person', web: 'person' }}
+                    size={40}
+                    tintColor={CloudberryColors.primaryBright}
+                  />
+                </View>
+              )}
+            </View>
+            <View style={styles.verifiedRow}>
+              <SymbolView
+                name={{ ios: 'checkmark.seal.fill', android: 'verified', web: 'verified' }}
+                size={16}
+                tintColor={CloudberryColors.primaryBright}
+              />
+              <Text style={styles.verifiedText}>Artist</Text>
+            </View>
+            <Text style={styles.artistTitle}>{displayName}</Text>
+            {displayTracks.length > 0 ? (
+              <Text style={styles.genreText}>
+                {displayTracks.length} {displayTracks.length === 1 ? 'song' : 'songs'}
+                {!isDownloadedOnly && profileGenre ? ` • ${profileGenre}` : ''}
+              </Text>
+            ) : !isDownloadedOnly && profileGenre ? (
+              <Text style={styles.genreText}>{profileGenre}</Text>
+            ) : null}
+          </View>
+        </View>
+
+        {/* Action Row */}
+        <View style={styles.actionRow}>
+          <View style={styles.rightPlayActions}>
+            <SpringPressable
+              onPress={handleShuffleArtist}
+              disabled={displayTracks.length === 0}
+              hoverScale={1.12}
+              style={[styles.shuffleBtn, displayTracks.length === 0 && styles.disabled]}
+              accessibilityLabel={`Shuffle ${displayName} songs`}>
+              <SymbolView
+                name={{ ios: 'shuffle', android: 'shuffle', web: 'shuffle' }}
+                size={20}
+                tintColor={shuffle ? CloudberryColors.primaryBright : CloudberryColors.textSecondary}
+              />
+            </SpringPressable>
+
+            <SpringPressable
+              onPress={handlePlayArtist}
+              disabled={displayTracks.length === 0}
+              hoverScale={1.08}
+              scaleTo={0.9}
+              haptic
+              style={[styles.playFab, displayTracks.length === 0 && styles.disabled]}>
+              <SymbolView
+                name={
+                  isArtistPlaying && isPlaying
+                    ? { ios: 'pause.fill', android: 'pause', web: 'pause' }
+                    : { ios: 'play.fill', android: 'play_arrow', web: 'play_arrow' }
+                }
+                size={24}
+                tintColor="#FFFFFF"
+              />
+            </SpringPressable>
+          </View>
+        </View>
+
+        <View style={styles.listSectionHeader}>
+          <Text style={styles.sectionTitle}>
+            {isDownloadedOnly ? 'Songs' : 'Popular'}
+          </Text>
+        </View>
+      </View>
+    ),
+    [
+      artwork,
+      bannerImageStyle,
+      displayName,
+      displayTracks.length,
+      handlePlayArtist,
+      handleShuffleArtist,
+      insets.top,
+      isArtistPlaying,
+      isDownloadedOnly,
+      isPlaying,
+      profileGenre,
+      shuffle,
+    ],
+  );
+
+  const listEmpty = useMemo(
+    () =>
+      loading ? (
+        <View style={styles.loadingBox}>
+          <ActivityIndicator size="large" color={CloudberryColors.primaryBright} />
+          <Text style={styles.loadingText}>Loading artist songs...</Text>
+        </View>
+      ) : (
+        <Text style={styles.emptyText}>No tracks found for this artist.</Text>
+      ),
+    [loading],
+  );
+
+  const listFooter = useMemo(
+    () =>
+      !isDownloadedOnly && albums.length > 0 ? (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Albums & Singles</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.albumRow}>
+            {albums.map((album) => (
+              <SpringPressable
+                key={album.id}
+                haptic
+                hoverScale={1.03}
+                hoverLift={-3}
+                onPress={() =>
+                  router.push({
+                    pathname: '/collection/[id]',
+                    params: { id: album.id },
+                  })
+                }
+                style={styles.albumCard}>
+                {album.artwork ? (
+                  <Image
+                    source={{ uri: album.artwork }}
+                    style={styles.albumArt}
+                    contentFit="cover"
+                    cachePolicy="memory-disk"
+                  />
+                ) : (
+                  <View
+                    style={[
+                      styles.albumArtFallback,
+                      { backgroundColor: album.gradientColors[0] },
+                    ]}>
+                    <SymbolView
+                      name={{ ios: 'square.stack.fill', android: 'album', web: 'album' }}
+                      size={28}
+                      tintColor="#FFFFFF"
+                    />
+                  </View>
+                )}
+                <Text style={styles.albumTitle} numberOfLines={2}>
+                  {album.title}
+                </Text>
+              </SpringPressable>
+            ))}
+          </ScrollView>
+        </View>
+      ) : undefined,
+    [albums, isDownloadedOnly],
+  );
+
+  const renderTrackItem = useCallback(
+    ({ item, index }: { item: Track; index: number }) => (
+      <View style={styles.trackRowWrap}>
+        <TrackRow
+          track={item}
+          index={index}
+          isCurrent={item.id === currentTrackId}
+          isPlaying={isPlaying && item.id === currentTrackId}
+          onPressTrack={handleTrackPress}
+        />
+      </View>
+    ),
+    [currentTrackId, handleTrackPress, isPlaying],
+  );
 
   return (
-    <View style={styles.root}>
+    <Animated.View style={[styles.root, webEnterStyle]}>
       <BlueOmbreBackdrop variant="detail" />
 
       {/* Sticky Top Header */}
@@ -127,162 +392,29 @@ export default function ArtistProfileScreen() {
           />
         </SpringPressable>
         <Animated.Text style={[styles.stickyTitle, stickyTitleStyle]} numberOfLines={1}>
-          {decodedName}
+          {displayName}
         </Animated.Text>
         <View style={styles.rightPlaceholder} />
       </View>
 
-      <Animated.ScrollView
+      <AnimatedFlatList
+        data={displayTracks}
+        keyExtractor={(item: Track, idx: number) => `${item.id}-${idx}`}
+        renderItem={renderTrackItem}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={listEmpty}
+        ListFooterComponent={listFooter}
         onScroll={scrollHandler}
-        scrollEventThrottle={16}
+        scrollEventThrottle={1}
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={{ paddingBottom: bottomPadding }}>
-        {/* Collapsing Artist Banner */}
-        <View style={styles.banner}>
-          <LinearGradient colors={['#FFFFFF', '#BCE2FF']} style={StyleSheet.absoluteFill} />
-          {artwork ? (
-            <Animated.View style={[StyleSheet.absoluteFill, bannerImageStyle]}>
-              <Image
-                source={{ uri: artwork }}
-                style={styles.bannerImage}
-                contentFit="cover"
-              />
-            </Animated.View>
-          ) : null}
-          <LinearGradient
-            colors={['rgba(255,255,255,0.1)', 'rgba(244,250,255,0.85)', '#F4FAFF']}
-            locations={[0, 0.72, 1]}
-            style={StyleSheet.absoluteFill}
-          />
-
-          <View style={styles.bannerContent}>
-            <View style={styles.verifiedRow}>
-              <SymbolView
-                name={{ ios: 'checkmark.seal.fill', android: 'verified', web: 'verified' }}
-                size={16}
-                tintColor={CloudberryColors.primaryBright}
-              />
-              <Text style={styles.verifiedText}>Artist</Text>
-            </View>
-            <Text style={styles.artistTitle}>{decodedName}</Text>
-            {profile?.genre ? (
-              <Text style={styles.genreText}>{profile.genre}</Text>
-            ) : null}
-          </View>
-        </View>
-
-        {/* Action Row */}
-        <View style={styles.actionRow}>
-          <SpringPressable
-            onPress={() =>
-              toggleFollowArtist({
-                id: `artist-${decodedName.toLowerCase()}`,
-                name: decodedName,
-                artwork,
-                genre: profile?.genre,
-              })
-            }
-            hoverScale={1.05}
-            style={[styles.followBtn, following && styles.followBtnActive]}>
-            <Text style={[styles.followText, following && styles.followTextActive]}>
-              {following ? 'Following' : 'Follow'}
-            </Text>
-          </SpringPressable>
-
-          <SpringPressable
-            onPress={handlePlayArtist}
-            disabled={combinedTracks.length === 0}
-            hoverScale={1.08}
-            scaleTo={0.9}
-            haptic
-            style={[styles.playFab, combinedTracks.length === 0 && styles.disabled]}>
-            <SymbolView
-              name={
-                isArtistPlaying && isPlaying
-                  ? { ios: 'pause.fill', android: 'pause', web: 'pause' }
-                  : { ios: 'play.fill', android: 'play_arrow', web: 'play_arrow' }
-              }
-              size={24}
-              tintColor="#FFFFFF"
-            />
-          </SpringPressable>
-        </View>
-
-        {loading && combinedTracks.length === 0 ? (
-          <View style={styles.loadingBox}>
-            <ActivityIndicator size="large" color={CloudberryColors.primaryBright} />
-            <Text style={styles.loadingText}>Loading artist songs...</Text>
-          </View>
-        ) : (
-          <>
-            <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Popular</Text>
-              {combinedTracks.length === 0 ? (
-                <Text style={styles.emptyText}>No tracks found for this artist.</Text>
-              ) : (
-                combinedTracks.slice(0, 12).map((track, idx) => (
-                  <TrackRow
-                    key={`${track.id}-${idx}`}
-                    track={track}
-                    index={idx}
-                    onPress={() => playTrack(track, combinedTracks, decodedName)}
-                    onMorePress={() => openTrackMenu(track)}
-                  />
-                ))
-              )}
-            </View>
-
-            {albums.length > 0 && (
-              <View style={styles.section}>
-                <Text style={styles.sectionTitle}>Albums & Singles</Text>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.albumRow}>
-                  {albums.map((album) => (
-                    <SpringPressable
-                      key={album.id}
-                      haptic
-                      hoverScale={1.03}
-                      hoverLift={-3}
-                      onPress={() =>
-                        router.push({
-                          pathname: '/collection/[id]',
-                          params: { id: album.id },
-                        })
-                      }
-                      style={styles.albumCard}>
-                      {album.artwork ? (
-                        <Image
-                          source={{ uri: album.artwork }}
-                          style={styles.albumArt}
-                          contentFit="cover"
-                        />
-                      ) : (
-                        <View
-                          style={[
-                            styles.albumArtFallback,
-                            { backgroundColor: album.gradientColors[0] },
-                          ]}>
-                          <SymbolView
-                            name={{ ios: 'square.stack.fill', android: 'album', web: 'album' }}
-                            size={28}
-                            tintColor="#FFFFFF"
-                          />
-                        </View>
-                      )}
-                      <Text style={styles.albumTitle} numberOfLines={2}>
-                        {album.title}
-                      </Text>
-                    </SpringPressable>
-                  ))}
-                </ScrollView>
-              </View>
-            )}
-          </>
-        )}
-      </Animated.ScrollView>
-    </View>
+        contentContainerStyle={{ paddingBottom: bottomPadding }}
+        initialNumToRender={14}
+        maxToRenderPerBatch={10}
+        windowSize={5}
+        updateCellsBatchingPeriod={40}
+        removeClippedSubviews={Platform.OS !== 'web'}
+      />
+    </Animated.View>
   );
 }
 
@@ -325,7 +457,7 @@ const styles = StyleSheet.create({
     width: 38,
   },
   banner: {
-    height: 270,
+    minHeight: 280,
     justifyContent: 'flex-end',
     overflow: 'hidden',
   },
@@ -337,7 +469,56 @@ const styles = StyleSheet.create({
   bannerContent: {
     paddingHorizontal: Spacing.three,
     paddingBottom: Spacing.three,
-    gap: 4,
+    gap: 6,
+  },
+  avatarCircleWrap: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
+    overflow: 'hidden',
+    borderWidth: 2.5,
+    borderColor: '#FFFFFF',
+    backgroundColor: CloudberryColors.surfaceElevated,
+    marginBottom: 4,
+    shadowColor: '#1C7ED6',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.2,
+    shadowRadius: 12,
+    elevation: 5,
+  },
+  avatarCircleImg: {
+    width: '100%',
+    height: '100%',
+  },
+  avatarCircleFallback: {
+    width: '100%',
+    height: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: CloudberryColors.surfaceHighlight,
+  },
+  rightPlayActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+  },
+  shuffleBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: CloudberryColors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: CloudberryColors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  listSectionHeader: {
+    paddingHorizontal: Spacing.two,
+    paddingTop: Spacing.two,
+    paddingBottom: Spacing.one,
+  },
+  trackRowWrap: {
+    paddingHorizontal: Spacing.two,
   },
   verifiedRow: {
     flexDirection: 'row',
@@ -363,29 +544,9 @@ const styles = StyleSheet.create({
   actionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'flex-end',
     paddingHorizontal: Spacing.three,
     paddingVertical: Spacing.two,
-  },
-  followBtn: {
-    borderWidth: 1,
-    borderColor: CloudberryColors.border,
-    backgroundColor: CloudberryColors.surfaceElevated,
-    borderRadius: Radius.pill,
-    paddingHorizontal: 18,
-    paddingVertical: 8,
-  },
-  followBtnActive: {
-    borderColor: CloudberryColors.primaryBright,
-    backgroundColor: 'rgba(56, 152, 236, 0.16)',
-  },
-  followText: {
-    color: CloudberryColors.text,
-    fontFamily: FontFamily.bold,
-    fontSize: 13,
-  },
-  followTextActive: {
-    color: CloudberryColors.primaryBright,
   },
   playFab: {
     width: 54,

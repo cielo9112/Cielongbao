@@ -1,10 +1,17 @@
 import { Image } from 'expo-image';
-import { router } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  FlatList,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import Animated, {
-  FadeInDown,
+  Easing,
+  interpolate,
   useAnimatedStyle,
   useSharedValue,
   withDelay,
@@ -15,6 +22,7 @@ import Animated, {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BlueOmbreBackdrop } from '@/components/BlueOmbreBackdrop';
+import { PlaylistCarousel } from '@/components/PlaylistCarousel';
 import { SpringPressable } from '@/components/SpringPressable';
 import { TrackRow } from '@/components/TrackRow';
 import {
@@ -26,31 +34,57 @@ import {
   TAB_BAR_HEIGHT,
 } from '@/constants/theme';
 import { useLibrary } from '@/context/LibraryContext';
-import { usePlayer } from '@/context/PlayerContext';
+import { usePlayerActions, usePlayerState } from '@/context/PlayerContext';
+import type { Track } from '@/types/music';
+import { preloadTracksBatch } from '@/utils/audioPreload';
 
 const SNOOPY_SLEEP = require('@/assets/images/snoopy-sleep.png');
+const SNOOPY_HEADPHONES = require('@/assets/images/snoopy-headphones.png');
+const SNOOPY_HEART = require('@/assets/images/snoopy-heart.png');
+const SNOOPY_DANCE = require('@/assets/images/snoopy-dance.png');
+const SNOOPY_CLOUD = require('@/assets/images/snoopy-cloud.png');
 
-function SnoopySleepCorner({ onPress }: { onPress: () => void }) {
+const SNOOPY_CORNER_POSES = [
+  SNOOPY_SLEEP,
+  SNOOPY_HEADPHONES,
+  SNOOPY_HEART,
+  SNOOPY_DANCE,
+  SNOOPY_CLOUD,
+] as const;
+
+function SnoopyCornerCompanion() {
+  const [poseIndex, setPoseIndex] = useState(0);
   const wiggle = useSharedValue(0);
+  const popScale = useSharedValue(1);
   const note1 = useSharedValue(0);
   const note2 = useSharedValue(0);
+  const heartFloat = useSharedValue(0);
 
-  const triggerNotes = () => {
+  const triggerReaction = () => {
+    setPoseIndex((prev) => (prev + 1) % SNOOPY_CORNER_POSES.length);
     wiggle.set(
       withSequence(
         withSpring(-8, { damping: 10, stiffness: 320 }),
         withSpring(6, { damping: 10, stiffness: 320 }),
-        withSpring(0, { damping: 14, stiffness: 260 })
-      )
+        withSpring(0, { damping: 14, stiffness: 260 }),
+      ),
+    );
+    popScale.set(
+      withSequence(
+        withSpring(1.14, { damping: 11, stiffness: 340 }),
+        withSpring(1, { damping: 14, stiffness: 260 }),
+      ),
     );
     note1.set(0);
     note1.set(withTiming(1, { duration: 900 }));
     note2.set(0);
     note2.set(withDelay(140, withTiming(1, { duration: 950 })));
+    heartFloat.set(0);
+    heartFloat.set(withDelay(70, withTiming(1, { duration: 920 })));
   };
 
   const snoopyStyle = useAnimatedStyle(() => ({
-    transform: [{ rotate: `${wiggle.get()}deg` }],
+    transform: [{ rotate: `${wiggle.get()}deg` }, { scale: popScale.get() }],
   }));
 
   const note1Style = useAnimatedStyle(() => {
@@ -71,22 +105,35 @@ function SnoopySleepCorner({ onPress }: { onPress: () => void }) {
     };
   });
 
+  const heartStyle = useAnimatedStyle(() => {
+    const p = heartFloat.get();
+    const opacity = p === 0 || p >= 0.98 ? 0 : p < 0.25 ? p * 4 : (1 - p) * 1.3;
+    return {
+      opacity: Math.max(0, Math.min(1, opacity)),
+      transform: [{ translateY: -p * 30 }, { scale: 0.65 + p * 0.45 }],
+    };
+  });
+
   return (
     <SpringPressable
-      onPress={() => {
-        triggerNotes();
-        onPress();
-      }}
+      onPress={triggerReaction}
       haptic
       hoverScale={1.08}
       hoverLift={-3}
       containerStyle={styles.snoopyCornerWrap}
-      accessibilityLabel="Tap Snoopy">
+      accessibilityLabel="Change Snoopy pose">
       <Animated.View pointerEvents="none" style={[styles.floatingNote, styles.floatingNoteLeft, note1Style]}>
         <SymbolView
           name={{ ios: 'music.note', android: 'music_note', web: 'music_note' }}
           size={13}
           tintColor={CloudberryColors.primaryBright}
+        />
+      </Animated.View>
+      <Animated.View pointerEvents="none" style={[styles.floatingNote, styles.floatingHeartCenter, heartStyle]}>
+        <SymbolView
+          name={{ ios: 'heart.fill', android: 'favorite', web: 'favorite' }}
+          size={12}
+          tintColor={CloudberryColors.primary}
         />
       </Animated.View>
       <Animated.View pointerEvents="none" style={[styles.floatingNote, styles.floatingNoteRight, note2Style]}>
@@ -97,241 +144,292 @@ function SnoopySleepCorner({ onPress }: { onPress: () => void }) {
         />
       </Animated.View>
       <Animated.View style={snoopyStyle}>
-        <Image source={SNOOPY_SLEEP} style={styles.snoopyCornerImg} contentFit="contain" />
+        <Image
+          source={SNOOPY_CORNER_POSES[poseIndex]}
+          style={styles.snoopyCornerImg}
+          contentFit="contain"
+        />
       </Animated.View>
     </SpringPressable>
   );
 }
 
-function getPhilippinesHour(): number {
+function getPhilippinesTimeInfo(): { clock: string; greeting: string } {
+  let hour: number | null = null;
+  let minute: number | null = null;
+
   try {
     const parts = new Intl.DateTimeFormat('en-US', {
       timeZone: 'Asia/Manila',
       hour: 'numeric',
+      minute: 'numeric',
       hour12: false,
     }).formatToParts(new Date());
     const hourPart = parts.find((p) => p.type === 'hour')?.value;
-    if (hourPart) {
-      const parsed = Number.parseInt(hourPart, 10);
-      if (!Number.isNaN(parsed)) return parsed % 24;
+    const minutePart = parts.find((p) => p.type === 'minute')?.value;
+    if (hourPart !== undefined && minutePart !== undefined) {
+      const parsedH = Number.parseInt(hourPart, 10);
+      const parsedM = Number.parseInt(minutePart, 10);
+      if (!Number.isNaN(parsedH) && !Number.isNaN(parsedM)) {
+        hour = parsedH % 24;
+        minute = parsedM % 60;
+      }
     }
   } catch {
     // Fallback to fixed UTC+8 (Manila has no DST)
   }
-  return (new Date().getUTCHours() + 8) % 24;
+
+  if (hour === null || minute === null) {
+    const manila = new Date(Date.now() + 8 * 60 * 60 * 1000);
+    hour = manila.getUTCHours();
+    minute = manila.getUTCMinutes();
+  }
+
+  const displayHour = hour % 12 || 12;
+  const displayMin = String(minute).padStart(2, '0');
+  const period = hour < 12 ? 'AM' : 'PM';
+  const clock = `${displayHour}:${displayMin} ${period}`;
+
+  let greeting: string;
+  if (hour < 12) {
+    greeting = 'Good morning, Abby. I love you :3';
+  } else if (hour < 18) {
+    greeting = 'Good afternoon, Abby. I love you :3';
+  } else {
+    greeting = 'Good evening, Abby. I love you :3';
+  }
+
+  return { clock, greeting };
 }
 
-function getPhilippinesGreeting(): string {
-  const hour = getPhilippinesHour();
-  if (hour >= 5 && hour < 12) return 'Good morning, Abby. I love you :3';
-  if (hour >= 12 && hour < 18) return 'Good afternoon, Abby. I love you :3';
-  return 'Good evening, Abby. I love you :3';
-}
+const HomeGreetingHeader = memo(function HomeGreetingHeader() {
+  const [phTime, setPhTime] = useState(getPhilippinesTimeInfo);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleNextTick = () => {
+      const msUntilNextMinute = 60_000 - (Date.now() % 60_000) + 250;
+      timer = setTimeout(() => {
+        const next = getPhilippinesTimeInfo();
+        setPhTime((prev) =>
+          prev.clock === next.clock && prev.greeting === next.greeting ? prev : next,
+        );
+        scheduleNextTick();
+      }, msUntilNextMinute);
+    };
+    scheduleNextTick();
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
+
+  return (
+    <View style={styles.header}>
+      <View style={styles.headerTextWrap}>
+        <View style={styles.brandRow}>
+          <Text style={styles.brandSub}>CLOUDBERRY</Text>
+          <View style={styles.clockPill}>
+            <Text style={styles.clockText}>{phTime.clock}</Text>
+          </View>
+        </View>
+        <Text style={styles.greeting}>{phTime.greeting}</Text>
+      </View>
+      <SnoopyCornerCompanion />
+    </View>
+  );
+});
 
 export default function HomeScreen() {
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
   const { customPlaylists } = useLibrary();
-  const { currentTrack, playTrack, playShuffledList, openTrackMenu, showToast } = usePlayer();
+  const { currentTrackId, isPlaying } = usePlayerState();
+  const { playTrack, playShuffledList } = usePlayerActions();
 
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string>('all');
-  const [greeting, setGreeting] = useState(getPhilippinesGreeting);
+  const filterAnim = useSharedValue(1);
+  const prevFilterRef = useRef('all');
 
   useEffect(() => {
-    const id = setInterval(() => {
-      setGreeting(getPhilippinesGreeting());
-    }, 30_000);
-    return () => clearInterval(id);
-  }, []);
+    if (prevFilterRef.current === selectedPlaylistId) return;
+    prevFilterRef.current = selectedPlaylistId;
+    filterAnim.set(0);
+    filterAnim.set(
+      withTiming(1, { duration: 200, easing: Easing.out(Easing.cubic) }),
+    );
+  }, [filterAnim, selectedPlaylistId]);
 
-  const horizontalPad = Spacing.three * 2;
-  const gridGap = Spacing.three;
-  const available = Math.max(280, width - horizontalPad);
-  const cols = width < 520 ? 2 : Math.max(3, Math.floor((available + gridGap) / (188 + gridGap)));
-  const cardWidth = Math.min(188, Math.floor((available - gridGap * (cols - 1)) / cols));
+  const filterListStyle = useAnimatedStyle(() => ({
+    flex: 1,
+    opacity: interpolate(filterAnim.value, [0, 1], [0.55, 1]),
+    transform: [{ translateY: interpolate(filterAnim.value, [0, 1], [8, 0]) }],
+  }));
 
   const bottomPadding =
-    TAB_BAR_HEIGHT + Math.max(insets.bottom, 8) + (currentTrack ? MINI_PLAYER_HEIGHT + 24 : 24);
+    TAB_BAR_HEIGHT + Math.max(insets.bottom, 8) + (currentTrackId ? MINI_PLAYER_HEIGHT + 24 : 24);
 
-  const seenAllKeys = new Set<string>();
-  const allTracks = customPlaylists
-    .flatMap((p) => p.tracks)
-    .filter((t) => {
-      const key = t.localAudioKey ?? t.spotifyId ?? t.id;
-      if (seenAllKeys.has(key)) return false;
-      seenAllKeys.add(key);
-      return true;
-    });
-  const activePlaylist = customPlaylists.find((p) => p.id === selectedPlaylistId);
+  const allTracks = useMemo(() => {
+    const seen = new Set<string>();
+    return customPlaylists
+      .flatMap((p) => p.tracks)
+      .filter((t) => {
+        const key = t.localAudioKey ?? t.spotifyId ?? t.id;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+  }, [customPlaylists]);
+
+  const activePlaylist = useMemo(
+    () => customPlaylists.find((p) => p.id === selectedPlaylistId),
+    [customPlaylists, selectedPlaylistId],
+  );
   const visibleTracks = activePlaylist ? activePlaylist.tracks : allTracks;
   const activeSourceLabel = activePlaylist ? activePlaylist.title : 'Cloudberry';
 
-  const handleShuffleAll = () => {
+  useEffect(() => {
+    preloadTracksBatch(visibleTracks, 2);
+  }, [visibleTracks]);
+
+  const handleShuffleAll = useCallback(() => {
     if (visibleTracks.length === 0) return;
     playShuffledList(visibleTracks, activeSourceLabel);
-  };
+  }, [activeSourceLabel, playShuffledList, visibleTracks]);
+
+  const handleTrackPress = useCallback(
+    (track: Track) => {
+      playTrack(track, visibleTracks, activeSourceLabel);
+    },
+    [activeSourceLabel, playTrack, visibleTracks],
+  );
+
+  const listHeader = useMemo(
+    () => (
+      <View style={styles.headerContainer}>
+        {/* Minimalist Header with Interactive Snoopy */}
+        <HomeGreetingHeader />
+
+        {/* Playlist Showcase Carousel */}
+        <PlaylistCarousel title="Playlists" playlists={customPlaylists} showHoverPlay />
+
+        {/* Songs & Shuffle Section */}
+        <View style={styles.section}>
+          <View style={styles.songsHeader}>
+            <View style={styles.songsTitleRow}>
+              <Text style={styles.sectionTitle}>Songs</Text>
+              <View style={styles.countBadge}>
+                <Text style={styles.countText}>{visibleTracks.length}</Text>
+              </View>
+            </View>
+            <SpringPressable
+              onPress={handleShuffleAll}
+              haptic
+              hoverScale={1.05}
+              hoverLift={-1}
+              style={styles.shuffleBtn}
+              accessibilityLabel="Shuffle all songs">
+              <SymbolView
+                name={{ ios: 'shuffle', android: 'shuffle', web: 'shuffle' }}
+                size={14}
+                tintColor="#FFFFFF"
+              />
+              <Text style={styles.shuffleBtnText}>Shuffle</Text>
+            </SpringPressable>
+          </View>
+
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterRow}>
+            <SpringPressable
+              onPress={() => setSelectedPlaylistId('all')}
+              hoverScale={1.04}
+              hoverLift={-1}
+              style={[
+                styles.filterChip,
+                selectedPlaylistId === 'all' && styles.filterChipActive,
+              ]}>
+              <Text
+                style={[
+                  styles.filterText,
+                  selectedPlaylistId === 'all' && styles.filterTextActive,
+                ]}>
+                All ({allTracks.length})
+              </Text>
+            </SpringPressable>
+
+            {customPlaylists.map((p) => {
+              const active = selectedPlaylistId === p.id;
+              return (
+                <SpringPressable
+                  key={p.id}
+                  onPress={() => setSelectedPlaylistId(p.id)}
+                  hoverScale={1.04}
+                  hoverLift={-1}
+                  style={[styles.filterChip, active && styles.filterChipActive]}>
+                  <Text
+                    style={[styles.filterText, active && styles.filterTextActive]}
+                    numberOfLines={1}>
+                    {p.title} ({p.tracks.length})
+                  </Text>
+                </SpringPressable>
+              );
+            })}
+          </ScrollView>
+        </View>
+      </View>
+    ),
+    [
+      allTracks.length,
+      customPlaylists,
+      handleShuffleAll,
+      selectedPlaylistId,
+      visibleTracks.length,
+    ],
+  );
+
+  const listFooter = useMemo(
+    () => (
+      <View style={styles.snoopyFooter}>
+        <Image source={SNOOPY_CLOUD} style={styles.snoopyFooterImg} contentFit="contain" />
+        <Text style={styles.snoopyFooterText}>Cloudberry • made for Abby</Text>
+      </View>
+    ),
+    [],
+  );
+
+  const renderTrackItem = useCallback(
+    ({ item, index }: { item: Track; index: number }) => (
+      <TrackRow
+        track={item}
+        index={index}
+        isCurrent={item.id === currentTrackId}
+        isPlaying={isPlaying && item.id === currentTrackId}
+        onPressTrack={handleTrackPress}
+      />
+    ),
+    [currentTrackId, handleTrackPress, isPlaying],
+  );
 
   return (
     <View style={styles.root}>
       <BlueOmbreBackdrop variant="home" hideSnoopy />
       <SafeAreaView style={styles.safeArea} edges={['top']}>
-        <ScrollView
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={[styles.content, { paddingBottom: bottomPadding }]}>
-          {/* Minimalist Header with Interactive Snoopy */}
-          <View style={styles.header}>
-            <View style={styles.headerTextWrap}>
-              <Text style={styles.brandSub}>CLOUDBERRY</Text>
-              <Text style={styles.greeting}>{greeting}</Text>
-            </View>
-            <SnoopySleepCorner onPress={() => showToast('Snoopy is vibing with you')} />
-          </View>
-
-          {/* Playlist Showcase Cards */}
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Playlists</Text>
-            <View style={styles.playlistGrid}>
-              {customPlaylists.map((playlist, idx) => (
-                <Animated.View
-                  key={playlist.id}
-                  entering={FadeInDown.delay(idx * 65).duration(280)}
-                  style={{ width: cardWidth }}>
-                  <SpringPressable
-                    haptic
-                    hoverScale={1.03}
-                    hoverLift={-5}
-                    containerStyle={{ width: cardWidth }}
-                    onPress={() =>
-                      router.push({
-                        pathname: '/collection/[id]',
-                        params: { id: playlist.id },
-                      })
-                    }
-                    hoverOverlay={
-                      <View style={styles.cardHoverOverlay}>
-                        <View style={styles.hoverPlayCircle}>
-                          <SymbolView
-                            name={{ ios: 'play.fill', android: 'play_arrow', web: 'play_arrow' }}
-                            size={18}
-                            tintColor="#FFFFFF"
-                          />
-                        </View>
-                      </View>
-                    }
-                    style={styles.playlistCard}>
-                    {playlist.artwork ? (
-                      <Image
-                        source={{ uri: playlist.artwork }}
-                        style={styles.playlistArt}
-                        contentFit="cover"
-                      />
-                    ) : (
-                      <View
-                        style={[
-                          styles.playlistArtFallback,
-                          { backgroundColor: playlist.gradientColors[0] },
-                        ]}>
-                        <SymbolView
-                          name={{ ios: 'music.note.list', android: 'queue_music', web: 'queue_music' }}
-                          size={32}
-                          tintColor="#FFFFFF"
-                        />
-                      </View>
-                    )}
-                    <Text style={styles.playlistTitle} numberOfLines={1}>
-                      {playlist.title}
-                    </Text>
-                    <Text style={styles.playlistSub} numberOfLines={1}>
-                      {playlist.tracks.length} songs
-                    </Text>
-                  </SpringPressable>
-                </Animated.View>
-              ))}
-            </View>
-          </View>
-
-          {/* Songs & Shuffle Section */}
-          <View style={styles.section}>
-            <View style={styles.songsHeader}>
-              <View style={styles.songsTitleRow}>
-                <Text style={styles.sectionTitle}>Songs</Text>
-                <View style={styles.countBadge}>
-                  <Text style={styles.countText}>{visibleTracks.length}</Text>
-                </View>
-              </View>
-              <SpringPressable
-                onPress={handleShuffleAll}
-                haptic
-                hoverScale={1.05}
-                hoverLift={-1}
-                style={styles.shuffleBtn}
-                accessibilityLabel="Shuffle all songs">
-                <SymbolView
-                  name={{ ios: 'shuffle', android: 'shuffle', web: 'shuffle' }}
-                  size={14}
-                  tintColor="#FFFFFF"
-                />
-                <Text style={styles.shuffleBtnText}>Shuffle</Text>
-              </SpringPressable>
-            </View>
-
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.filterRow}>
-              <SpringPressable
-                onPress={() => setSelectedPlaylistId('all')}
-                hoverScale={1.04}
-                hoverLift={-1}
-                style={[
-                  styles.filterChip,
-                  selectedPlaylistId === 'all' && styles.filterChipActive,
-                ]}>
-                <Text
-                  style={[
-                    styles.filterText,
-                    selectedPlaylistId === 'all' && styles.filterTextActive,
-                  ]}>
-                  All ({allTracks.length})
-                </Text>
-              </SpringPressable>
-
-              {customPlaylists.map((p) => {
-                const active = selectedPlaylistId === p.id;
-                return (
-                  <SpringPressable
-                    key={p.id}
-                    onPress={() => setSelectedPlaylistId(p.id)}
-                    hoverScale={1.04}
-                    hoverLift={-1}
-                    style={[styles.filterChip, active && styles.filterChipActive]}>
-                    <Text
-                      style={[styles.filterText, active && styles.filterTextActive]}
-                      numberOfLines={1}>
-                      {p.title} ({p.tracks.length})
-                    </Text>
-                  </SpringPressable>
-                );
-              })}
-            </ScrollView>
-
-            {/* Clean Track List */}
-            <View style={styles.trackList}>
-              {visibleTracks.map((track, idx) => (
-                <Animated.View
-                  key={`${track.id}-${idx}`}
-                  entering={FadeInDown.delay(Math.min(idx, 10) * 35).duration(240)}>
-                  <TrackRow
-                    track={track}
-                    index={idx}
-                    onPress={() => playTrack(track, visibleTracks, activeSourceLabel)}
-                    onMorePress={() => openTrackMenu(track)}
-                  />
-                </Animated.View>
-              ))}
-            </View>
-          </View>
-        </ScrollView>
+        <Animated.View style={filterListStyle}>
+          <FlatList
+            data={visibleTracks}
+            keyExtractor={(item, idx) => `${item.id}-${idx}`}
+            renderItem={renderTrackItem}
+            ListHeaderComponent={listHeader}
+            ListFooterComponent={listFooter}
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={[styles.content, { paddingBottom: bottomPadding }]}
+            initialNumToRender={12}
+            maxToRenderPerBatch={10}
+            windowSize={5}
+            updateCellsBatchingPeriod={40}
+            removeClippedSubviews={Platform.OS !== 'web'}
+          />
+        </Animated.View>
       </SafeAreaView>
     </View>
   );
@@ -348,7 +446,10 @@ const styles = StyleSheet.create({
   content: {
     paddingHorizontal: Spacing.three,
     paddingTop: Spacing.three,
+  },
+  headerContainer: {
     gap: Spacing.four,
+    paddingBottom: Spacing.two,
   },
   header: {
     flexDirection: 'row',
@@ -387,11 +488,35 @@ const styles = StyleSheet.create({
     right: 16,
     top: 6,
   },
+  floatingHeartCenter: {
+    left: 42,
+    top: 2,
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
   brandSub: {
     color: CloudberryColors.primaryBright,
     fontFamily: FontFamily.extrabold,
     fontSize: 11,
     letterSpacing: 1.6,
+  },
+  clockPill: {
+    backgroundColor: CloudberryColors.surfaceGlass,
+    borderWidth: 1,
+    borderColor: CloudberryColors.border,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: Radius.pill,
+  },
+  clockText: {
+    color: CloudberryColors.primaryDeep,
+    fontFamily: FontFamily.bold,
+    fontSize: 11,
+    fontVariant: ['tabular-nums'],
   },
   greeting: {
     color: CloudberryColors.text,
@@ -427,67 +552,6 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.extrabold,
     fontSize: 18,
     letterSpacing: -0.4,
-  },
-  playlistGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: Spacing.three,
-  },
-  playlistCard: {
-    width: '100%',
-    backgroundColor: CloudberryColors.surfaceElevated,
-    borderRadius: Radius.lg,
-    borderWidth: 1,
-    borderColor: CloudberryColors.border,
-    padding: Spacing.two,
-    gap: 8,
-    shadowColor: '#1C7ED6',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.1,
-    shadowRadius: 16,
-    elevation: 4,
-    overflow: 'hidden',
-  },
-  playlistArt: {
-    width: '100%',
-    aspectRatio: 1,
-    borderRadius: Radius.md,
-  },
-  playlistArtFallback: {
-    width: '100%',
-    aspectRatio: 1,
-    borderRadius: Radius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  cardHoverOverlay: {
-    flex: 1,
-    alignItems: 'flex-end',
-    justifyContent: 'flex-end',
-    padding: Spacing.three,
-  },
-  hoverPlayCircle: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: CloudberryColors.primaryBright,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#11223A',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 8,
-  },
-  playlistTitle: {
-    color: CloudberryColors.text,
-    fontFamily: FontFamily.bold,
-    fontSize: 15,
-    letterSpacing: -0.2,
-  },
-  playlistSub: {
-    color: CloudberryColors.textSecondary,
-    fontFamily: FontFamily.semibold,
-    fontSize: 12,
   },
   songsHeader: {
     flexDirection: 'row',
@@ -538,8 +602,21 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontFamily: FontFamily.bold,
   },
-  trackList: {
-    gap: Spacing.half,
-    marginTop: Spacing.one,
+  snoopyFooter: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingTop: Spacing.four,
+    paddingBottom: Spacing.two,
+    gap: 6,
+  },
+  snoopyFooterImg: {
+    width: 84,
+    height: 58,
+    opacity: 0.94,
+  },
+  snoopyFooterText: {
+    color: CloudberryColors.textSecondary,
+    fontFamily: FontFamily.semibold,
+    fontSize: 12,
   },
 });

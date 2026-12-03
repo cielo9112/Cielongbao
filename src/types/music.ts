@@ -28,6 +28,7 @@ export type Collection = {
   subtitle: string;
   description?: string;
   artwork?: string;
+  themeColor?: string;
   gradientColors: [string, string];
   kind: CollectionKind;
   tracks: Track[];

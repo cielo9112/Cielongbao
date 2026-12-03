@@ -8,6 +8,7 @@ export default function TabLayout() {
       tabBar={(props) => <SpotifyTabBar {...props} />}
       screenOptions={{
         headerShown: false,
+        animation: 'shift',
       }}>
       <Tabs.Screen name="index" options={{ title: 'Home' }} />
       <Tabs.Screen name="search" options={{ title: 'Search' }} />

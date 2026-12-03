@@ -1,15 +1,15 @@
+import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
   Platform,
   Pressable,
   ScrollView,
-  Share,
   StyleSheet,
   Text,
   useWindowDimensions,
@@ -19,7 +19,8 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   cancelAnimation,
   Easing,
-  FadeIn,
+  FadeInDown,
+  interpolate,
   useAnimatedStyle,
   useSharedValue,
   withDelay,
@@ -27,11 +28,12 @@ import Animated, {
   withSequence,
   withSpring,
   withTiming,
+  ZoomIn,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Path } from 'react-native-svg';
 import { scheduleOnRN } from 'react-native-worklets';
 
+import { DoubleTapHeartBurst } from '@/components/DoubleTapHeartBurst';
 import { HeartButton } from '@/components/HeartButton';
 import { SpringPressable } from '@/components/SpringPressable';
 import { SyncedLyricsView } from '@/components/SyncedLyricsView';
@@ -43,19 +45,40 @@ import {
   Radius,
   Spacing,
 } from '@/constants/theme';
-import { useLibrary } from '@/context/LibraryContext';
-import { usePlayer } from '@/context/PlayerContext';
+import { useLikedTracks } from '@/context/LibraryContext';
+import {
+  usePlayerActions,
+  usePlayerProgress,
+  usePlayerState,
+  usePlayerUI,
+} from '@/context/PlayerContext';
 import { fetchLyricsForTrack } from '@/services/lyricsApi';
-import type { LyricsResult } from '@/types/music';
+import type { AbLoopState, LyricsResult, Track } from '@/types/music';
 
+const SNOOPY_DANCE_GIF = require('@/assets/images/snoopy-dance-gif.gif');
 const SNOOPY_DANCE = require('@/assets/images/snoopy-dance.png');
+const SNOOPY_HEADPHONES = require('@/assets/images/snoopy-headphones.png');
+const SNOOPY_HEART = require('@/assets/images/snoopy-heart.png');
+const SNOOPY_CLOUD = require('@/assets/images/snoopy-cloud.png');
 const VISUALIZER_BAR_COUNT = 20;
-const HEART_BURST_PATH =
-  'M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z';
 
 type VisualMode = 'cover' | 'vinyl' | 'snoopy';
+type SnoopyPose = 'dance' | 'happy' | 'vibe' | 'love' | 'cloud';
 
-function VisualizerBar({
+const SNOOPY_STAGE_POSES: {
+  id: SnoopyPose;
+  label: string;
+  source: number;
+  isGif?: boolean;
+}[] = [
+  { id: 'dance', label: 'Dance', source: SNOOPY_DANCE_GIF, isGif: true },
+  { id: 'happy', label: 'Happy', source: SNOOPY_DANCE },
+  { id: 'vibe', label: 'Vibe', source: SNOOPY_HEADPHONES },
+  { id: 'love', label: 'Love', source: SNOOPY_HEART },
+  { id: 'cloud', label: 'Cloud', source: SNOOPY_CLOUD },
+];
+
+const VisualizerBar = memo(function VisualizerBar({
   index,
   isPlaying,
   boostDb,
@@ -66,21 +89,23 @@ function VisualizerBar({
   boostDb: number;
   color: string;
 }) {
-  const height = useSharedValue(6);
+  const scaleY = useSharedValue(0.14);
   const centerBias =
     1 - Math.abs(index - VISUALIZER_BAR_COUNT / 2) / (VISUALIZER_BAR_COUNT / 1.4);
   const maxHeight = Math.max(14, Math.min(46, 20 + centerBias * 18 + boostDb * 1.4));
+  const maxScale = Math.min(1, maxHeight / 46);
+  const minScale = Math.max(0.12, (6 + (index % 3) * 3) / 46);
   const duration = 240 + (index % 5) * 70;
 
   useEffect(() => {
     if (isPlaying) {
-      height.set(
+      scaleY.set(
         withDelay(
           (index % 6) * 55,
           withRepeat(
             withSequence(
-              withTiming(maxHeight, { duration, easing: Easing.inOut(Easing.ease) }),
-              withTiming(6 + (index % 3) * 3, {
+              withTiming(maxScale, { duration, easing: Easing.inOut(Easing.ease) }),
+              withTiming(minScale, {
                 duration,
                 easing: Easing.inOut(Easing.ease),
               }),
@@ -91,27 +116,380 @@ function VisualizerBar({
         ),
       );
     } else {
-      cancelAnimation(height);
-      height.set(withTiming(6, { duration: 200 }));
+      cancelAnimation(scaleY);
+      scaleY.set(withTiming(0.14, { duration: 200 }));
     }
-    return () => cancelAnimation(height);
-  }, [duration, height, index, isPlaying, maxHeight]);
+    return () => cancelAnimation(scaleY);
+  }, [duration, index, isPlaying, maxScale, minScale, scaleY]);
 
   const barStyle = useAnimatedStyle(() => ({
-    height: height.value,
+    transform: [{ scaleY: scaleY.value }],
+    transformOrigin: '50% 100%',
   }));
 
   return <Animated.View style={[styles.vizBar, { backgroundColor: color }, barStyle]} />;
-}
+});
 
-export function NowPlayingSheet() {
+const NowPlayingScrubber = memo(function NowPlayingScrubber({
+  abLoop,
+  windowWidth,
+  onSeek,
+}: {
+  abLoop: AbLoopState;
+  windowWidth: number;
+  onSeek: (sec: number) => void;
+}) {
+  const { currentTime, duration } = usePlayerProgress();
+  const [scrubWidth, setScrubWidth] = useState(Math.max(240, windowWidth - 48));
+  const [scrubPreviewSec, setScrubPreviewSec] = useState<number | null>(null);
+
+  const scrubberScaleY = useSharedValue(1);
+  const thumbScale = useSharedValue(1);
+
+  const scrubberBarAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ scaleY: scrubberScaleY.value }],
+  }));
+
+  const scrubberThumbAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: thumbScale.value }],
+  }));
+
+  const displayedTime = scrubPreviewSec !== null ? scrubPreviewSec : currentTime;
+  const progress = duration > 0 ? Math.min(1, Math.max(0, displayedTime / duration)) : 0;
+
+  const updateScrub = (xPos: number) => {
+    if (duration <= 0 || scrubWidth <= 0) return;
+    const ratio = Math.max(0, Math.min(1, xPos / scrubWidth));
+    setScrubPreviewSec(ratio * duration);
+  };
+
+  const commitScrub = (xPos: number) => {
+    if (duration <= 0 || scrubWidth <= 0) {
+      setScrubPreviewSec(null);
+      return;
+    }
+    const ratio = Math.max(0, Math.min(1, xPos / scrubWidth));
+    setScrubPreviewSec(null);
+    onSeek(ratio * duration);
+  };
+
+  const panScrub = Gesture.Pan()
+    .hitSlop({ top: 14, bottom: 14 })
+    .onBegin((e) => {
+      scrubberScaleY.set(withSpring(1.65, { damping: 14, stiffness: 280 }));
+      thumbScale.set(withSpring(1.35, { damping: 14, stiffness: 280 }));
+      scheduleOnRN(updateScrub, e.x);
+    })
+    .onUpdate((e) => {
+      scheduleOnRN(updateScrub, e.x);
+    })
+    .onEnd((e) => {
+      scrubberScaleY.set(withSpring(1, { damping: 14, stiffness: 260 }));
+      thumbScale.set(withSpring(1, { damping: 14, stiffness: 260 }));
+      scheduleOnRN(commitScrub, e.x);
+    });
+
+  const tapScrub = Gesture.Tap()
+    .hitSlop({ top: 14, bottom: 14 })
+    .onEnd((e, success) => {
+      if (success) {
+        scheduleOnRN(commitScrub, e.x);
+      }
+    });
+
+  const scrubGesture = Gesture.Race(panScrub, tapScrub);
+
+  return (
+    <View style={styles.scrubberSection}>
+      <GestureDetector gesture={scrubGesture}>
+        <Pressable
+          onHoverIn={
+            Platform.OS === 'web'
+              ? () => {
+                  scrubberScaleY.set(withSpring(1.55, { damping: 14, stiffness: 280 }));
+                  thumbScale.set(withSpring(1.28, { damping: 14, stiffness: 280 }));
+                }
+              : undefined
+          }
+          onHoverOut={
+            Platform.OS === 'web'
+              ? () => {
+                  scrubberScaleY.set(withSpring(1, { damping: 14, stiffness: 260 }));
+                  thumbScale.set(withSpring(1, { damping: 14, stiffness: 260 }));
+                }
+              : undefined
+          }
+          style={[styles.scrubberHitBox, Platform.OS === 'web' && styles.webCursor]}
+          onLayout={(e) => setScrubWidth(e.nativeEvent.layout.width)}>
+          <Animated.View style={[styles.scrubberTrack, scrubberBarAnimStyle]}>
+            <LinearGradient
+              colors={[CloudberryColors.primary, CloudberryColors.primaryBright]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+              style={[
+                styles.scrubberFill,
+                { width: `${Math.round(progress * 1000) / 10}%` },
+              ]}
+            />
+            {abLoop.a !== null && duration > 0 && (
+              <View
+                style={[
+                  styles.abMarker,
+                  { left: `${Math.min(100, (abLoop.a / duration) * 100)}%` },
+                ]}
+              />
+            )}
+            {abLoop.b !== null && duration > 0 && (
+              <View
+                style={[
+                  styles.abMarker,
+                  styles.abMarkerB,
+                  { left: `${Math.min(100, (abLoop.b / duration) * 100)}%` },
+                ]}
+              />
+            )}
+          </Animated.View>
+          <Animated.View
+            style={[
+              styles.scrubberThumb,
+              { left: `${Math.round(progress * 1000) / 10}%` },
+              scrubberThumbAnimStyle,
+            ]}
+          />
+        </Pressable>
+      </GestureDetector>
+
+      <View style={styles.timeRow}>
+        <Text style={styles.timeText}>{formatTime(displayedTime)}</Text>
+        <Text style={styles.timeText}>
+          -{formatTime(Math.max(0, duration - displayedTime))}
+        </Text>
+      </View>
+    </View>
+  );
+});
+
+const FullLyricsOverlay = memo(function FullLyricsOverlay({
+  track,
+  lyrics,
+  lyricsLoading,
+  currentTime,
+  isPlaying,
+  topInset,
+  bottomInset,
+  onCloseExpanded,
+  onTogglePlayPause,
+  onSeekToLine,
+}: {
+  track: Track;
+  lyrics: LyricsResult | null;
+  lyricsLoading: boolean;
+  currentTime: number;
+  isPlaying: boolean;
+  topInset: number;
+  bottomInset: number;
+  onCloseExpanded: () => void;
+  onTogglePlayPause: () => void;
+  onSeekToLine: (sec: number) => void;
+}) {
+  const { height: windowHeight } = useWindowDimensions();
+  const translateY = useSharedValue(windowHeight);
+  const closingRef = useRef(false);
+
+  useEffect(() => {
+    translateY.set(withSpring(0, { damping: 24, stiffness: 260, mass: 0.9 }));
+    return () => {
+      cancelAnimation(translateY);
+    };
+  }, [translateY]);
+
+  const requestClose = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    translateY.set(
+      withTiming(
+        windowHeight,
+        { duration: 200, easing: Easing.in(Easing.cubic) },
+        (finished) => {
+          if (finished) {
+            scheduleOnRN(onCloseExpanded);
+          }
+        },
+      ),
+    );
+  }, [onCloseExpanded, translateY, windowHeight]);
+
+  const sheetAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: Math.max(0, translateY.value) }],
+  }));
+
+  return (
+    <Modal
+      visible
+      animationType="none"
+      presentationStyle="overFullScreen"
+      transparent
+      statusBarTranslucent
+      navigationBarTranslucent
+      onRequestClose={requestClose}>
+      <Animated.View style={[styles.fullLyricsScreen, sheetAnimStyle]}>
+        <LinearGradient
+          colors={['#42A5F5', '#2182DC', '#165EA3']}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 0, y: 1 }}
+          style={StyleSheet.absoluteFill}
+        />
+        <View
+          style={[
+            styles.fullLyricsHeader,
+            { paddingTop: Math.max(topInset, 16) },
+          ]}>
+          <View style={styles.fullLyricsTrackInfo}>
+            <Text style={styles.fullLyricsTitle} numberOfLines={1}>
+              {track.title}
+            </Text>
+            <Text style={styles.fullLyricsArtist} numberOfLines={1}>
+              {track.artist}
+            </Text>
+          </View>
+          <SpringPressable
+            onPress={requestClose}
+            hoverScale={1.1}
+            style={styles.fullLyricsClose}>
+            <SymbolView
+              name={{ ios: 'xmark', android: 'close', web: 'close' }}
+              size={20}
+              tintColor="#FFFFFF"
+            />
+          </SpringPressable>
+        </View>
+
+        <SyncedLyricsView
+          lyrics={lyrics}
+          loading={lyricsLoading}
+          currentTime={currentTime}
+          mode="full"
+          onSeekToLine={onSeekToLine}
+          bottomPadding={Math.max(bottomInset, 24) + 92}
+        />
+
+        <View
+          style={[
+            styles.fullLyricsBar,
+            { paddingBottom: Math.max(bottomInset, 16) },
+          ]}>
+          <Text style={styles.fullLyricsHint}>Tap any line to jump to that moment</Text>
+          <SpringPressable
+            onPress={onTogglePlayPause}
+            hoverScale={1.08}
+            style={styles.miniPlayCircle}>
+            <SymbolView
+              name={
+                isPlaying
+                  ? { ios: 'pause.fill', android: 'pause', web: 'pause' }
+                  : { ios: 'play.fill', android: 'play_arrow', web: 'play_arrow' }
+              }
+              size={22}
+              tintColor="#1864AB"
+            />
+          </SpringPressable>
+        </View>
+      </Animated.View>
+    </Modal>
+  );
+});
+
+const NowPlayingLyricsBlock = memo(function NowPlayingLyricsBlock({
+  track,
+  isPlaying,
+  lyricsExpanded,
+  onOpenExpanded,
+  onCloseExpanded,
+  onTogglePlayPause,
+  onSeekToLine,
+  topInset,
+  bottomInset,
+}: {
+  track: Track;
+  isPlaying: boolean;
+  lyricsExpanded: boolean;
+  onOpenExpanded: () => void;
+  onCloseExpanded: () => void;
+  onTogglePlayPause: () => void;
+  onSeekToLine: (sec: number) => void;
+  topInset: number;
+  bottomInset: number;
+}) {
+  const { currentTime } = usePlayerProgress();
+  const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    async function loadLyrics() {
+      setLyricsLoading(true);
+      const result = await fetchLyricsForTrack(track);
+      if (active) {
+        setLyrics(result);
+        setLyricsLoading(false);
+      }
+    }
+    loadLyrics();
+    return () => {
+      active = false;
+    };
+  }, [track]);
+
+  return (
+    <>
+      <LinearGradient
+        colors={['#42A5F5', '#2182DC', '#1864AB']}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 0, y: 1 }}
+        style={styles.lyricsCard}>
+        <View style={styles.lyricsCardHeader}>
+          <Text style={styles.lyricsCardTitle}>Lyrics</Text>
+          <SpringPressable
+            onPress={onOpenExpanded}
+            hoverScale={1.06}
+            style={styles.lyricsExpandBtn}>
+            <Text style={styles.lyricsExpandText}>Expand</Text>
+          </SpringPressable>
+        </View>
+
+        <SyncedLyricsView
+          lyrics={lyrics}
+          loading={lyricsLoading}
+          currentTime={currentTime}
+          mode="compact"
+          onSeekToLine={onSeekToLine}
+          bottomPadding={12}
+        />
+      </LinearGradient>
+
+      {lyricsExpanded && (
+        <FullLyricsOverlay
+          track={track}
+          lyrics={lyrics}
+          lyricsLoading={lyricsLoading}
+          currentTime={currentTime}
+          isPlaying={isPlaying}
+          topInset={topInset}
+          bottomInset={bottomInset}
+          onCloseExpanded={onCloseExpanded}
+          onTogglePlayPause={onTogglePlayPause}
+          onSeekToLine={onSeekToLine}
+        />
+      )}
+    </>
+  );
+});
+
+function NowPlayingSheetContent({ currentTrack }: { currentTrack: Track }) {
   const {
-    currentTrack,
     sourceLabel,
     isPlaying,
     isBuffering,
-    currentTime,
-    duration,
     shuffle,
     repeatMode,
     playbackRate,
@@ -119,7 +497,8 @@ export function NowPlayingSheet() {
     sleepTimerEndsAt,
     sleepAtEndOfTrack,
     eqBands,
-    isPlayerExpanded,
+  } = usePlayerState();
+  const {
     closePlayer,
     togglePlayPause,
     playNext,
@@ -131,37 +510,84 @@ export function NowPlayingSheet() {
     openStudio,
     openTrackMenu,
     showToast,
-  } = usePlayer();
-  const { isLiked, toggleLike } = useLibrary();
+  } = usePlayerActions();
+  const { isLiked, toggleLike } = useLikedTracks();
 
   const insets = useSafeAreaInsets();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
 
   const [visualMode, setVisualMode] = useState<VisualMode>('cover');
-  const [lyrics, setLyrics] = useState<LyricsResult | null>(null);
-  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [snoopyPose, setSnoopyPose] = useState<SnoopyPose>('dance');
   const [lyricsExpanded, setLyricsExpanded] = useState(false);
-  const [scrubWidth, setScrubWidth] = useState(Math.max(240, windowWidth - 48));
-  const [scrubPreviewSec, setScrubPreviewSec] = useState<number | null>(null);
+  const [heartBurstKey, setHeartBurstKey] = useState(0);
+  const [pillLayouts, setPillLayouts] = useState<
+    Partial<Record<VisualMode, { x: number; width: number }>>
+  >({});
 
   const sheetTranslateY = useSharedValue(windowHeight);
+  const backdropOpacity = useSharedValue(0);
   const artScale = useSharedValue(1);
   const haloScale = useSharedValue(1);
   const haloOpacity = useSharedValue(0.2);
   const vinylRotation = useSharedValue(0);
   const snoopyBounce = useSharedValue(0);
-  const heartBurstScale = useSharedValue(0);
-  const heartBurstOpacity = useSharedValue(0);
-  const scrubberScaleY = useSharedValue(1);
-  const thumbScale = useSharedValue(1);
+  const indicatorX = useSharedValue(3);
+  const indicatorW = useSharedValue(0);
+  const stageTransition = useSharedValue(1);
+  const trackSwitchAnim = useSharedValue(1);
+
+  const pillInitializedRef = useRef(false);
+  const prevVisualModeRef = useRef<VisualMode>('cover');
+  const prevTrackIdRef = useRef<string>(currentTrack.id);
 
   useEffect(() => {
-    if (isPlayerExpanded) {
-      sheetTranslateY.set(withSpring(0, { damping: 22, stiffness: 240 }));
+    if (heartBurstKey === 0) return undefined;
+    const timer = setTimeout(() => {
+      setHeartBurstKey(0);
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [heartBurstKey]);
+
+  useEffect(() => {
+    backdropOpacity.set(withTiming(1, { duration: 220 }));
+    sheetTranslateY.set(withSpring(0, { damping: 22, stiffness: 240 }));
+  }, [backdropOpacity, sheetTranslateY]);
+
+  useEffect(() => {
+    const layout = pillLayouts[visualMode];
+    if (!layout) return;
+    if (!pillInitializedRef.current) {
+      pillInitializedRef.current = true;
+      indicatorX.set(layout.x);
+      indicatorW.set(layout.width);
     } else {
-      sheetTranslateY.set(windowHeight);
+      indicatorX.set(withSpring(layout.x, { damping: 20, stiffness: 290, mass: 0.8 }));
+      indicatorW.set(withSpring(layout.width, { damping: 20, stiffness: 290, mass: 0.8 }));
     }
-  }, [isPlayerExpanded, sheetTranslateY, windowHeight]);
+  }, [indicatorW, indicatorX, pillLayouts, visualMode]);
+
+  useEffect(() => {
+    if (prevVisualModeRef.current === visualMode) return;
+    prevVisualModeRef.current = visualMode;
+    cancelAnimation(stageTransition);
+    stageTransition.set(0);
+    stageTransition.set(
+      withTiming(1, { duration: 240, easing: Easing.out(Easing.cubic) }),
+    );
+  }, [stageTransition, visualMode]);
+
+  useEffect(() => {
+    if (prevTrackIdRef.current === currentTrack.id) return;
+    prevTrackIdRef.current = currentTrack.id;
+    cancelAnimation(trackSwitchAnim);
+    trackSwitchAnim.set(0);
+    trackSwitchAnim.set(
+      withTiming(1, { duration: 240, easing: Easing.out(Easing.cubic) }),
+    );
+    return () => {
+      cancelAnimation(trackSwitchAnim);
+    };
+  }, [currentTrack.id, trackSwitchAnim]);
 
   useEffect(() => {
     artScale.set(withSpring(isPlaying ? 1 : 0.94, { damping: 15, stiffness: 180 }));
@@ -216,8 +642,11 @@ export function NowPlayingSheet() {
     return () => cancelAnimation(vinylRotation);
   }, [isPlaying, vinylRotation, visualMode]);
 
+  const activeSnoopyPose =
+    SNOOPY_STAGE_POSES.find((p) => p.id === snoopyPose) ?? SNOOPY_STAGE_POSES[0];
+
   useEffect(() => {
-    if (visualMode === 'snoopy' && isPlaying) {
+    if (visualMode === 'snoopy' && isPlaying && !activeSnoopyPose.isGif) {
       snoopyBounce.set(
         withRepeat(
           withSequence(
@@ -233,31 +662,37 @@ export function NowPlayingSheet() {
       snoopyBounce.set(withTiming(0, { duration: 200 }));
     }
     return () => cancelAnimation(snoopyBounce);
-  }, [isPlaying, snoopyBounce, visualMode]);
-
-  useEffect(() => {
-    let active = true;
-    async function loadLyrics() {
-      if (!currentTrack) return;
-      setLyricsLoading(true);
-      const result = await fetchLyricsForTrack(currentTrack);
-      if (active) {
-        setLyrics(result);
-        setLyricsLoading(false);
-      }
-    }
-    loadLyrics();
-    return () => {
-      active = false;
-    };
-  }, [currentTrack]);
+  }, [activeSnoopyPose.isGif, isPlaying, snoopyBounce, visualMode]);
 
   const sheetAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: Math.max(0, sheetTranslateY.value) }],
   }));
 
+  const backdropAnimStyle = useAnimatedStyle(() => ({
+    opacity: backdropOpacity.value,
+  }));
+
+  const indicatorStyle = useAnimatedStyle(() => ({
+    opacity: indicatorW.value > 0 ? 1 : 0,
+    width: indicatorW.value,
+    transform: [{ translateX: indicatorX.value }],
+  }));
+
+  const stageTransitionStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(stageTransition.value, [0, 1], [0.2, 1]),
+    transform: [{ scale: interpolate(stageTransition.value, [0, 1], [0.95, 1]) }],
+  }));
+
   const artAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: artScale.value }],
+    opacity: interpolate(trackSwitchAnim.value, [0, 1], [0.4, 1]),
+    transform: [
+      { scale: artScale.value * interpolate(trackSwitchAnim.value, [0, 1], [0.95, 1]) },
+    ],
+  }));
+
+  const trackMetaAnimatedStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(trackSwitchAnim.value, [0, 1], [0.35, 1]),
+    transform: [{ translateY: interpolate(trackSwitchAnim.value, [0, 1], [5, 0]) }],
   }));
 
   const haloAnimatedStyle = useAnimatedStyle(() => ({
@@ -273,26 +708,22 @@ export function NowPlayingSheet() {
     transform: [{ translateY: snoopyBounce.value }],
   }));
 
-  const heartBurstStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: heartBurstScale.value }],
-    opacity: heartBurstOpacity.value,
-  }));
+  const HALO_EXTRA = 24;
+  const HALO_MAX_SCALE = 1.07;
+  const artSize = Math.round(
+    Math.max(170, Math.min(windowWidth - 88, windowHeight * 0.37, 298)),
+  );
+  const haloSize = artSize + HALO_EXTRA;
+  const haloOverhang = Math.ceil((haloSize * HALO_MAX_SCALE - artSize) / 2);
 
-  const scrubberBarAnimStyle = useAnimatedStyle(() => ({
-    transform: [{ scaleY: scrubberScaleY.value }],
-  }));
-
-  const scrubberThumbAnimStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: thumbScale.value }],
-  }));
-
-  if (!isPlayerExpanded || !currentTrack) {
-    return null;
-  }
-
-  const artSize = Math.max(180, Math.min(windowWidth - 56, windowHeight * 0.42, 330));
-  const displayedTime = scrubPreviewSec !== null ? scrubPreviewSec : currentTime;
-  const progress = duration > 0 ? Math.min(1, Math.max(0, displayedTime / duration)) : 0;
+  const vinylSize = Math.round(artSize * 0.52);
+  const vinylRingOuterSize = Math.round(vinylSize * 0.84);
+  const vinylRingMidSize = Math.round(vinylSize * 0.66);
+  const vinylCenterSize = Math.round(vinylSize * 0.46);
+  const snoopyWrapHeight = Math.round(artSize * 0.56);
+  const snoopyImgSize = Math.round(artSize * 0.51);
+  const snoopyGifWidth = Math.round(artSize * 0.64);
+  const snoopyGifHeight = Math.round(artSize * 0.49);
 
   const hasStudioModifiers =
     playbackRate !== 1 ||
@@ -300,48 +731,28 @@ export function NowPlayingSheet() {
     sleepTimerEndsAt !== null ||
     sleepAtEndOfTrack;
 
-  const cycleVisualMode = () => {
-    setVisualMode((prev) =>
-      prev === 'cover' ? 'vinyl' : prev === 'vinyl' ? 'snoopy' : 'cover',
-    );
-  };
-
   const handleDoubleTapLike = () => {
     if (!isLiked(currentTrack.id)) {
       toggleLike(currentTrack);
       showToast('Saved to Liked Songs');
+    } else if (Platform.OS !== 'web') {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     }
-    heartBurstScale.set(0.4);
-    heartBurstOpacity.set(1);
-    heartBurstScale.set(
-      withSequence(
-        withSpring(1.25, { damping: 10, stiffness: 280 }),
-        withTiming(1, { duration: 180 }),
-      ),
-    );
-    heartBurstOpacity.set(withDelay(280, withTiming(0, { duration: 300 })));
+    setHeartBurstKey((k) => k + 1);
   };
 
-  const artSingleTap = Gesture.Tap()
-    .maxDuration(250)
-    .onEnd((_e, success) => {
-      if (success) {
-        scheduleOnRN(cycleVisualMode);
-      }
-    });
-
-  const artDoubleTap = Gesture.Tap()
+  const artTapGesture = Gesture.Tap()
     .numberOfTaps(2)
-    .maxDuration(260)
+    .maxDelay(320)
+    .maxDuration(300)
     .onEnd((_e, success) => {
       if (success) {
         scheduleOnRN(handleDoubleTapLike);
       }
     });
 
-  const artTapGesture = Gesture.Exclusive(artDoubleTap, artSingleTap);
-
   const dismissWithAnimation = () => {
+    backdropOpacity.set(withTiming(0, { duration: 190 }));
     sheetTranslateY.set(
       withTiming(windowHeight, { duration: 220 }, (finished) => {
         if (finished) {
@@ -361,6 +772,7 @@ export function NowPlayingSheet() {
     })
     .onEnd((event) => {
       if (event.translationY > 120 || event.velocityY > 700) {
+        backdropOpacity.set(withTiming(0, { duration: 180 }));
         sheetTranslateY.set(
           withTiming(windowHeight, { duration: 200 }, (finished) => {
             if (finished) {
@@ -373,58 +785,6 @@ export function NowPlayingSheet() {
       }
     });
 
-  const updateScrub = (xPos: number) => {
-    if (duration <= 0 || scrubWidth <= 0) return;
-    const ratio = Math.max(0, Math.min(1, xPos / scrubWidth));
-    setScrubPreviewSec(ratio * duration);
-  };
-
-  const commitScrub = (xPos: number) => {
-    if (duration <= 0 || scrubWidth <= 0) {
-      setScrubPreviewSec(null);
-      return;
-    }
-    const ratio = Math.max(0, Math.min(1, xPos / scrubWidth));
-    setScrubPreviewSec(null);
-    seekTo(ratio * duration);
-  };
-
-  const panScrub = Gesture.Pan()
-    .hitSlop({ top: 14, bottom: 14 })
-    .onBegin((e) => {
-      scrubberScaleY.set(withSpring(1.65, { damping: 14, stiffness: 280 }));
-      thumbScale.set(withSpring(1.35, { damping: 14, stiffness: 280 }));
-      scheduleOnRN(updateScrub, e.x);
-    })
-    .onUpdate((e) => {
-      scheduleOnRN(updateScrub, e.x);
-    })
-    .onEnd((e) => {
-      scrubberScaleY.set(withSpring(1, { damping: 14, stiffness: 260 }));
-      thumbScale.set(withSpring(1, { damping: 14, stiffness: 260 }));
-      scheduleOnRN(commitScrub, e.x);
-    });
-
-  const tapScrub = Gesture.Tap()
-    .hitSlop({ top: 14, bottom: 14 })
-    .onEnd((e, success) => {
-      if (success) {
-        scheduleOnRN(commitScrub, e.x);
-      }
-    });
-
-  const scrubGesture = Gesture.Race(panScrub, tapScrub);
-
-  const handleShare = async () => {
-    try {
-      await Share.share({
-        message: `Listening to "${currentTrack.title}" by ${currentTrack.artist} on Cloudberry`,
-      });
-    } catch {
-      // Ignore cancelled share
-    }
-  };
-
   const handleNavigateArtist = () => {
     closePlayer();
     router.push({
@@ -435,6 +795,7 @@ export function NowPlayingSheet() {
 
   return (
     <View style={styles.portalOverlay}>
+      <Animated.View pointerEvents="none" style={[styles.sheetScrim, backdropAnimStyle]} />
       <Animated.View style={[styles.sheet, sheetAnimatedStyle]}>
         <LinearGradient
           colors={CloudberryGradients.appBackdrop}
@@ -488,81 +849,96 @@ export function NowPlayingSheet() {
 
         <ScrollView
           showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={[
             styles.scrollContent,
             { paddingBottom: Math.max(insets.bottom, 20) + 28 },
           ]}>
-          <View style={styles.artContainer}>
-            {/* Audio-Reactive Breathing Halo */}
+          <View
+            style={[
+              styles.artContainer,
+              {
+                marginTop: haloOverhang + 6,
+                marginBottom: Math.max(4, haloOverhang - 8),
+              },
+            ]}>
             <Animated.View
               pointerEvents="none"
               style={[
                 styles.artHalo,
-                { width: artSize + 24, height: artSize + 24 },
+                { width: haloSize, height: haloSize },
                 haloAnimatedStyle,
               ]}
             />
 
             <GestureDetector gesture={artTapGesture}>
               <Animated.View
-                key={currentTrack.id}
-                entering={FadeIn.duration(260)}
                 style={[
                   styles.artFrame,
                   { width: artSize, height: artSize },
                   Platform.OS === 'web' && styles.webCursor,
                   artAnimatedStyle,
                 ]}>
-                {visualMode === 'vinyl' ? (
-                  <View style={styles.vinylStage}>
-                    <Animated.View style={[styles.vinylDisc, vinylAnimatedStyle]}>
-                      <View style={styles.vinylRingOuter} />
-                      <View style={styles.vinylRingMid} />
-                      {currentTrack.artwork ? (
-                        <Image
-                          source={{ uri: currentTrack.artwork }}
-                          style={styles.vinylCenterArt}
-                          contentFit="cover"
-                        />
-                      ) : (
+                <Animated.View style={[styles.stageFill, stageTransitionStyle]}>
+                  {visualMode === 'vinyl' ? (
+                    <View style={styles.vinylStage}>
+                      <Animated.View
+                        style={[
+                          styles.vinylDisc,
+                          { width: vinylSize, height: vinylSize, borderRadius: vinylSize / 2 },
+                          vinylAnimatedStyle,
+                        ]}>
                         <View
                           style={[
-                            styles.vinylCenterArt,
-                            { backgroundColor: currentTrack.accentColor },
+                            styles.vinylRingOuter,
+                            {
+                              width: vinylRingOuterSize,
+                              height: vinylRingOuterSize,
+                              borderRadius: vinylRingOuterSize / 2,
+                            },
                           ]}
                         />
-                      )}
-                      <View style={styles.vinylSpindle} />
-                    </Animated.View>
-
-                    <View style={styles.visualizerRow}>
-                      {Array.from({ length: VISUALIZER_BAR_COUNT }).map((_, i) => (
-                        <VisualizerBar
-                          key={i}
-                          index={i}
-                          isPlaying={isPlaying}
-                          boostDb={eqBands[i % eqBands.length]}
-                          color={
-                            i % 2 === 0
-                              ? CloudberryColors.primaryBright
-                              : CloudberryColors.primary
-                          }
+                        <View
+                          style={[
+                            styles.vinylRingMid,
+                            {
+                              width: vinylRingMidSize,
+                              height: vinylRingMidSize,
+                              borderRadius: vinylRingMidSize / 2,
+                            },
+                          ]}
                         />
-                      ))}
-                    </View>
-                  </View>
-                ) : visualMode === 'snoopy' ? (
-                  <LinearGradient
-                    colors={['#FFFFFF', '#DCEFFF', '#9FD3FC']}
-                    style={styles.snoopyStage}>
-                    <Animated.View style={[styles.snoopyDanceWrap, snoopyDanceStyle]}>
-                      <Image
-                        source={SNOOPY_DANCE}
-                        style={styles.snoopyDanceImg}
-                        contentFit="contain"
-                      />
-                    </Animated.View>
-                    <View style={styles.snoopyVizWrap}>
+                        {currentTrack.artwork ? (
+                          <Image
+                            source={{ uri: currentTrack.artwork }}
+                            style={[
+                              styles.vinylCenterArt,
+                              {
+                                width: vinylCenterSize,
+                                height: vinylCenterSize,
+                                borderRadius: vinylCenterSize / 2,
+                              },
+                            ]}
+                            contentFit="cover"
+                            cachePolicy="memory-disk"
+                            recyclingKey={currentTrack.id}
+                          />
+                        ) : (
+                          <View
+                            style={[
+                              styles.vinylCenterArt,
+                              {
+                                width: vinylCenterSize,
+                                height: vinylCenterSize,
+                                borderRadius: vinylCenterSize / 2,
+                                backgroundColor: currentTrack.accentColor,
+                              },
+                            ]}
+                          />
+                        )}
+                        <View style={styles.vinylSpindle} />
+                      </Animated.View>
+
                       <View style={styles.visualizerRow}>
                         {Array.from({ length: VISUALIZER_BAR_COUNT }).map((_, i) => (
                           <VisualizerBar
@@ -573,51 +949,160 @@ export function NowPlayingSheet() {
                             color={
                               i % 2 === 0
                                 ? CloudberryColors.primaryBright
-                                : '#FFFFFF'
+                                : CloudberryColors.primary
                             }
                           />
                         ))}
                       </View>
                     </View>
-                  </LinearGradient>
-                ) : currentTrack.artwork ? (
-                  <Image
-                    source={{ uri: currentTrack.artwork }}
-                    style={styles.artworkImage}
-                    contentFit="cover"
-                  />
-                ) : (
-                  <View
-                    style={[
-                      styles.artworkFallback,
-                      { backgroundColor: currentTrack.accentColor },
-                    ]}>
-                    <SymbolView
-                      name={{ ios: 'music.note', android: 'music_note', web: 'music_note' }}
-                      size={72}
-                      tintColor="#FFFFFF"
+                  ) : visualMode === 'snoopy' ? (
+                    <LinearGradient
+                      colors={['#FFFFFF', '#DCEFFF', '#9FD3FC']}
+                      style={styles.snoopyStage}>
+                      <Animated.View
+                        style={[
+                          styles.snoopyDanceWrap,
+                          { height: snoopyWrapHeight },
+                          snoopyDanceStyle,
+                        ]}>
+                        <Animated.View
+                          key={activeSnoopyPose.id}
+                          entering={ZoomIn.duration(210).easing(Easing.out(Easing.cubic))}
+                          style={styles.snoopyPoseAnimWrap}>
+                          <Image
+                            source={activeSnoopyPose.source}
+                            style={
+                              activeSnoopyPose.isGif
+                                ? [styles.snoopyGifImg, { width: snoopyGifWidth, height: snoopyGifHeight }]
+                                : [styles.snoopyDanceImg, { width: snoopyImgSize, height: snoopyImgSize }]
+                            }
+                            contentFit="contain"
+                            autoplay
+                          />
+                        </Animated.View>
+                      </Animated.View>
+                      <View style={styles.snoopyVizWrap}>
+                        <View style={styles.visualizerRow}>
+                          {Array.from({ length: VISUALIZER_BAR_COUNT }).map((_, i) => (
+                            <VisualizerBar
+                              key={i}
+                              index={i}
+                              isPlaying={isPlaying}
+                              boostDb={eqBands[i % eqBands.length]}
+                              color={
+                                i % 2 === 0
+                                  ? CloudberryColors.primaryBright
+                                  : '#FFFFFF'
+                              }
+                            />
+                          ))}
+                        </View>
+                      </View>
+                    </LinearGradient>
+                  ) : currentTrack.artwork ? (
+                    <Image
+                      source={{ uri: currentTrack.artwork }}
+                      style={styles.artworkImage}
+                      contentFit="cover"
+                      cachePolicy="memory-disk"
+                      recyclingKey={currentTrack.id}
+                      transition={0}
                     />
-                  </View>
-                )}
-
-                <Animated.View style={[styles.heartBurstOverlay, heartBurstStyle]} pointerEvents="none">
-                  <View style={styles.heartBurstCircle}>
-                    <Svg width={78} height={78} viewBox="0 0 24 24">
-                      <Path
-                        d={HEART_BURST_PATH}
-                        fill={CloudberryColors.primaryBright}
-                        stroke="#FFFFFF"
-                        strokeWidth={1.3}
+                  ) : (
+                    <View
+                      style={[
+                        styles.artworkFallback,
+                        { backgroundColor: currentTrack.accentColor },
+                      ]}>
+                      <SymbolView
+                        name={{ ios: 'music.note', android: 'music_note', web: 'music_note' }}
+                        size={72}
+                        tintColor="#FFFFFF"
                       />
-                    </Svg>
-                  </View>
+                    </View>
+                  )}
                 </Animated.View>
+
+                {heartBurstKey > 0 ? <DoubleTapHeartBurst key={heartBurstKey} /> : null}
               </Animated.View>
             </GestureDetector>
           </View>
 
+          <View style={styles.visualSwitcherWrap}>
+            <View style={styles.visualModePills}>
+              <Animated.View
+                pointerEvents="none"
+                style={[styles.visualModeIndicator, indicatorStyle]}
+              />
+              {(
+                [
+                  { id: 'cover', label: 'Cover' },
+                  { id: 'vinyl', label: 'Vinyl' },
+                  { id: 'snoopy', label: 'Snoopy' },
+                ] as const
+              ).map((modeOption) => {
+                const active = visualMode === modeOption.id;
+                return (
+                  <Pressable
+                    key={modeOption.id}
+                    onLayout={(e) => {
+                      const { x, width } = e.nativeEvent.layout;
+                      setPillLayouts((prev) => {
+                        const cur = prev[modeOption.id];
+                        if (cur && cur.x === x && cur.width === width) return prev;
+                        return { ...prev, [modeOption.id]: { x, width } };
+                      });
+                    }}
+                    onPress={() => setVisualMode(modeOption.id)}
+                    style={({ pressed }) => [
+                      styles.visualModePill,
+                      active && !pillLayouts[modeOption.id] && styles.visualModePillActive,
+                      pressed && styles.visualModePillPressed,
+                      Platform.OS === 'web' && styles.webCursor,
+                    ]}>
+                    <Text
+                      style={[
+                        styles.visualModeText,
+                        active && styles.visualModeTextActive,
+                      ]}>
+                      {modeOption.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {visualMode === 'snoopy' && (
+              <Animated.View entering={FadeInDown.duration(220)} style={styles.snoopyPoseRow}>
+                {SNOOPY_STAGE_POSES.map((pose) => {
+                  const active = snoopyPose === pose.id;
+                  return (
+                    <SpringPressable
+                      key={pose.id}
+                      scaleTo={0.92}
+                      hoverScale={1.06}
+                      hoverLift={-1}
+                      onPress={() => setSnoopyPose(pose.id)}
+                      style={[
+                        styles.snoopyPosePill,
+                        active && styles.snoopyPosePillActive,
+                      ]}>
+                      <Text
+                        style={[
+                          styles.snoopyPoseText,
+                          active && styles.snoopyPoseTextActive,
+                        ]}>
+                        {pose.label}
+                      </Text>
+                    </SpringPressable>
+                  );
+                })}
+              </Animated.View>
+            )}
+          </View>
+
           <View style={styles.trackHeader}>
-            <View style={styles.trackMeta}>
+            <Animated.View style={[styles.trackMeta, trackMetaAnimatedStyle]}>
               <Text style={styles.trackTitle} numberOfLines={2}>
                 {currentTrack.title}
               </Text>
@@ -626,69 +1111,11 @@ export function NowPlayingSheet() {
                   {currentTrack.artist}
                 </Text>
               </SpringPressable>
-            </View>
+            </Animated.View>
             <HeartButton track={currentTrack} size={26} inactiveColor={CloudberryColors.textSecondary} />
           </View>
 
-          {/* Interactive Scrubber */}
-          <View style={styles.scrubberSection}>
-            <GestureDetector gesture={scrubGesture}>
-              <Pressable
-                onHoverIn={() => {
-                  scrubberScaleY.set(withSpring(1.55, { damping: 14, stiffness: 280 }));
-                  thumbScale.set(withSpring(1.28, { damping: 14, stiffness: 280 }));
-                }}
-                onHoverOut={() => {
-                  scrubberScaleY.set(withSpring(1, { damping: 14, stiffness: 260 }));
-                  thumbScale.set(withSpring(1, { damping: 14, stiffness: 260 }));
-                }}
-                style={[styles.scrubberHitBox, Platform.OS === 'web' && styles.webCursor]}
-                onLayout={(e) => setScrubWidth(e.nativeEvent.layout.width)}>
-                <Animated.View style={[styles.scrubberTrack, scrubberBarAnimStyle]}>
-                  <LinearGradient
-                    colors={[CloudberryColors.primary, CloudberryColors.primaryBright]}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 0 }}
-                    style={[
-                      styles.scrubberFill,
-                      { width: `${Math.round(progress * 1000) / 10}%` },
-                    ]}
-                  />
-                  {abLoop.a !== null && duration > 0 && (
-                    <View
-                      style={[
-                        styles.abMarker,
-                        { left: `${Math.min(100, (abLoop.a / duration) * 100)}%` },
-                      ]}
-                    />
-                  )}
-                  {abLoop.b !== null && duration > 0 && (
-                    <View
-                      style={[
-                        styles.abMarker,
-                        styles.abMarkerB,
-                        { left: `${Math.min(100, (abLoop.b / duration) * 100)}%` },
-                      ]}
-                    />
-                  )}
-                </Animated.View>
-                <Animated.View
-                  style={[
-                    styles.scrubberThumb,
-                    { left: `${Math.round(progress * 1000) / 10}%` },
-                    scrubberThumbAnimStyle,
-                  ]}
-                />
-              </Pressable>
-            </GestureDetector>
-
-            <View style={styles.timeRow}>
-              <Text style={styles.timeText}>{formatTime(displayedTime)}</Text>
-              <Text style={styles.timeText}>
-                -{formatTime(Math.max(0, duration - displayedTime))}
-              </Text>
-            </View>
-          </View>
+          <NowPlayingScrubber abLoop={abLoop} windowWidth={windowWidth} onSeek={seekTo} />
 
           {/* Transport Controls */}
           <View style={styles.transportRow}>
@@ -705,7 +1132,7 @@ export function NowPlayingSheet() {
                   shuffle ? CloudberryColors.primaryBright : CloudberryColors.textSecondary
                 }
               />
-              {shuffle && <View style={styles.activeDot} />}
+              {shuffle && <Animated.View entering={ZoomIn.duration(160)} style={styles.activeDot} />}
             </SpringPressable>
 
             <SpringPressable
@@ -779,7 +1206,9 @@ export function NowPlayingSheet() {
                     : CloudberryColors.textSecondary
                 }
               />
-              {repeatMode !== 'off' && <View style={styles.activeDot} />}
+              {repeatMode !== 'off' && (
+                <Animated.View entering={ZoomIn.duration(160)} style={styles.activeDot} />
+              )}
             </SpringPressable>
           </View>
 
@@ -788,6 +1217,7 @@ export function NowPlayingSheet() {
             <SpringPressable
               onPress={() => setLyricsExpanded(true)}
               hoverScale={1.04}
+              containerStyle={styles.actionPillWrap}
               style={styles.actionPill}>
               <SymbolView
                 name={{ ios: 'quote.bubble.fill', android: 'lyrics', web: 'lyrics' }}
@@ -797,7 +1227,11 @@ export function NowPlayingSheet() {
               <Text style={styles.actionLabel}>Lyrics</Text>
             </SpringPressable>
 
-            <SpringPressable onPress={openStudio} hoverScale={1.04} style={styles.actionPill}>
+            <SpringPressable
+              onPress={openStudio}
+              hoverScale={1.04}
+              containerStyle={styles.actionPillWrap}
+              style={styles.actionPill}>
               <SymbolView
                 name={{ ios: 'slider.horizontal.3', android: 'tune', web: 'tune' }}
                 size={16}
@@ -814,7 +1248,11 @@ export function NowPlayingSheet() {
               </Text>
             </SpringPressable>
 
-            <SpringPressable onPress={openQueue} hoverScale={1.04} style={styles.actionPill}>
+            <SpringPressable
+              onPress={openQueue}
+              hoverScale={1.04}
+              containerStyle={styles.actionPillWrap}
+              style={styles.actionPill}>
               <SymbolView
                 name={{ ios: 'list.bullet', android: 'queue_music', web: 'queue_music' }}
                 size={16}
@@ -822,117 +1260,34 @@ export function NowPlayingSheet() {
               />
               <Text style={styles.actionLabel}>Queue</Text>
             </SpringPressable>
-
-            <SpringPressable onPress={handleShare} hoverScale={1.04} style={styles.actionPill}>
-              <SymbolView
-                name={{ ios: 'square.and.arrow.up', android: 'share', web: 'share' }}
-                size={16}
-                tintColor={CloudberryColors.text}
-              />
-              <Text style={styles.actionLabel}>Share</Text>
-            </SpringPressable>
           </View>
 
-          {/* Spotify-Style Auto-Scrolling Lyrics Card */}
-          <LinearGradient
-            colors={['#42A5F5', '#2182DC', '#1864AB']}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 0, y: 1 }}
-            style={styles.lyricsCard}>
-            <View style={styles.lyricsCardHeader}>
-              <Text style={styles.lyricsCardTitle}>Lyrics</Text>
-              <SpringPressable
-                onPress={() => setLyricsExpanded(true)}
-                hoverScale={1.06}
-                style={styles.lyricsExpandBtn}>
-                <Text style={styles.lyricsExpandText}>Expand</Text>
-              </SpringPressable>
-            </View>
-
-            <SyncedLyricsView
-              lyrics={lyrics}
-              loading={lyricsLoading}
-              currentTime={displayedTime}
-              mode="compact"
-              onSeekToLine={seekTo}
-              bottomPadding={12}
-            />
-          </LinearGradient>
+          <NowPlayingLyricsBlock
+            track={currentTrack}
+            isPlaying={isPlaying}
+            lyricsExpanded={lyricsExpanded}
+            onOpenExpanded={() => setLyricsExpanded(true)}
+            onCloseExpanded={() => setLyricsExpanded(false)}
+            onTogglePlayPause={togglePlayPause}
+            onSeekToLine={seekTo}
+            topInset={insets.top}
+            bottomInset={insets.bottom}
+          />
         </ScrollView>
-
-        {/* Full-Screen Spotify-Style Lyrics Modal */}
-        <Modal
-          visible={lyricsExpanded}
-          animationType="slide"
-          presentationStyle="fullScreen"
-          onRequestClose={() => setLyricsExpanded(false)}>
-          <View style={styles.fullLyricsScreen}>
-            <LinearGradient
-              colors={['#42A5F5', '#2182DC', '#165EA3']}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 0, y: 1 }}
-              style={StyleSheet.absoluteFill}
-            />
-            <View
-              style={[
-                styles.fullLyricsHeader,
-                { paddingTop: Math.max(insets.top, 16) },
-              ]}>
-              <View style={styles.fullLyricsTrackInfo}>
-                <Text style={styles.fullLyricsTitle} numberOfLines={1}>
-                  {currentTrack.title}
-                </Text>
-                <Text style={styles.fullLyricsArtist} numberOfLines={1}>
-                  {currentTrack.artist}
-                </Text>
-              </View>
-              <SpringPressable
-                onPress={() => setLyricsExpanded(false)}
-                hoverScale={1.1}
-                style={styles.fullLyricsClose}>
-                <SymbolView
-                  name={{ ios: 'xmark', android: 'close', web: 'close' }}
-                  size={20}
-                  tintColor="#FFFFFF"
-                />
-              </SpringPressable>
-            </View>
-
-            <SyncedLyricsView
-              lyrics={lyrics}
-              loading={lyricsLoading}
-              currentTime={displayedTime}
-              mode="full"
-              onSeekToLine={seekTo}
-              bottomPadding={Math.max(insets.bottom, 24) + 92}
-            />
-
-            <View
-              style={[
-                styles.fullLyricsBar,
-                { paddingBottom: Math.max(insets.bottom, 16) },
-              ]}>
-              <Text style={styles.fullLyricsHint}>Tap any line to jump to that moment</Text>
-              <SpringPressable
-                onPress={togglePlayPause}
-                hoverScale={1.08}
-                style={styles.miniPlayCircle}>
-                <SymbolView
-                  name={
-                    isPlaying
-                      ? { ios: 'pause.fill', android: 'pause', web: 'pause' }
-                      : { ios: 'play.fill', android: 'play_arrow', web: 'play_arrow' }
-                  }
-                  size={22}
-                  tintColor="#1864AB"
-                />
-              </SpringPressable>
-            </View>
-          </View>
-        </Modal>
       </Animated.View>
     </View>
   );
+}
+
+export function NowPlayingSheet() {
+  const { isPlayerExpanded } = usePlayerUI();
+  const { currentTrack } = usePlayerState();
+
+  if (!isPlayerExpanded || !currentTrack) {
+    return null;
+  }
+
+  return <NowPlayingSheetContent currentTrack={currentTrack} />;
 }
 
 const styles = StyleSheet.create({
@@ -943,13 +1298,21 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFill,
     zIndex: 80,
   },
+  sheetScrim: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(17, 34, 58, 0.28)',
+  },
   sheet: {
     flex: 1,
     backgroundColor: CloudberryColors.background,
   },
+  stageFill: {
+    width: '100%',
+    height: '100%',
+  },
   headerArea: {
     paddingHorizontal: Spacing.three,
-    paddingBottom: Spacing.two,
+    paddingBottom: Spacing.one,
   },
   dragHandle: {
     width: 38,
@@ -995,12 +1358,12 @@ const styles = StyleSheet.create({
   artContainer: {
     alignItems: 'center',
     justifyContent: 'center',
-    marginVertical: Spacing.one,
+    overflow: 'visible',
     position: 'relative',
   },
   artHalo: {
     position: 'absolute',
-    borderRadius: Radius.xl + 10,
+    borderRadius: Radius.xl + 12,
     backgroundColor: 'rgba(56, 152, 236, 0.28)',
   },
   artFrame: {
@@ -1022,21 +1385,6 @@ const styles = StyleSheet.create({
   artworkFallback: {
     width: '100%',
     height: '100%',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  heartBurstOverlay: {
-    ...StyleSheet.absoluteFill,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  heartBurstCircle: {
-    width: 112,
-    height: 112,
-    borderRadius: 56,
-    backgroundColor: 'rgba(255, 255, 255, 0.78)',
-    borderWidth: 2,
-    borderColor: 'rgba(56, 152, 236, 0.45)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1092,22 +1440,101 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: Spacing.three,
-    paddingBottom: 42,
+    padding: Spacing.three,
     gap: Spacing.two,
   },
   snoopyDanceWrap: {
-    width: 170,
-    height: 170,
+    width: '100%',
+    height: 184,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  snoopyPoseAnimWrap: {
     alignItems: 'center',
     justifyContent: 'center',
   },
   snoopyDanceImg: {
-    width: '100%',
-    height: '100%',
+    width: 168,
+    height: 168,
+  },
+  snoopyGifImg: {
+    width: 212,
+    height: 162,
   },
   snoopyVizWrap: {
     alignItems: 'center',
+  },
+  visualSwitcherWrap: {
+    alignItems: 'center',
+    gap: 8,
+  },
+  visualModePills: {
+    position: 'relative',
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(255, 255, 255, 0.78)',
+    borderRadius: Radius.pill,
+    borderWidth: 1,
+    borderColor: CloudberryColors.border,
+    padding: 3,
+    gap: 2,
+  },
+  visualModeIndicator: {
+    position: 'absolute',
+    left: 0,
+    top: 3,
+    bottom: 3,
+    borderRadius: Radius.pill,
+    backgroundColor: CloudberryColors.primaryBright,
+  },
+  visualModePill: {
+    paddingHorizontal: 14,
+    paddingVertical: 5,
+    borderRadius: Radius.pill,
+    zIndex: 1,
+  },
+  visualModePillActive: {
+    backgroundColor: CloudberryColors.primaryBright,
+  },
+  visualModePillPressed: {
+    transform: [{ scale: 0.95 }],
+  },
+  visualModeText: {
+    fontFamily: FontFamily.semibold,
+    fontSize: 12,
+    color: CloudberryColors.textSecondary,
+  },
+  visualModeTextActive: {
+    fontFamily: FontFamily.bold,
+    color: '#FFFFFF',
+  },
+  snoopyPoseRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  snoopyPosePill: {
+    paddingHorizontal: 11,
+    paddingVertical: 4,
+    borderRadius: Radius.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.65)',
+    borderWidth: 1,
+    borderColor: CloudberryColors.border,
+  },
+  snoopyPosePillActive: {
+    backgroundColor: '#E4F3FF',
+    borderColor: CloudberryColors.primary,
+  },
+  snoopyPoseText: {
+    fontFamily: FontFamily.semibold,
+    fontSize: 11.5,
+    color: CloudberryColors.textSecondary,
+  },
+  snoopyPoseTextActive: {
+    fontFamily: FontFamily.bold,
+    color: CloudberryColors.primaryDeep,
   },
   visualizerRow: {
     height: 46,
@@ -1118,6 +1545,7 @@ const styles = StyleSheet.create({
   },
   vizBar: {
     width: 5,
+    height: 46,
     borderRadius: 3,
   },
   trackHeader: {
@@ -1236,6 +1664,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: Spacing.two,
+  },
+  actionPillWrap: {
+    flex: 1,
   },
   actionPill: {
     flexDirection: 'row',

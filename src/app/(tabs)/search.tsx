@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -9,12 +9,23 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  useWindowDimensions,
   View,
 } from 'react-native';
+import Animated, {
+  Easing,
+  FadeIn,
+  interpolate,
+  interpolateColor,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+  ZoomIn,
+} from 'react-native-reanimated';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { ArtistCarousel } from '@/components/ArtistCarousel';
 import { BlueOmbreBackdrop } from '@/components/BlueOmbreBackdrop';
+import { PlaylistCarousel } from '@/components/PlaylistCarousel';
 import { SpringPressable } from '@/components/SpringPressable';
 import { TrackRow } from '@/components/TrackRow';
 import {
@@ -26,13 +37,18 @@ import {
   TAB_BAR_HEIGHT,
 } from '@/constants/theme';
 import { useLibrary } from '@/context/LibraryContext';
-import { usePlayer } from '@/context/PlayerContext';
+import { usePlayerActions, usePlayerState } from '@/context/PlayerContext';
+import { buildDownloadedArtists } from '@/data/downloadedArtists';
 import { searchAllMusic, type SearchAllResult } from '@/services/musicApi';
+import type { Track } from '@/types/music';
+
+const SNOOPY_THINK = require('@/assets/images/snoopy-think.png');
+const MAX_LOCAL_SEARCH_RESULTS = 40;
 
 export default function SearchScreen() {
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
-  const { currentTrack, playTrack, openTrackMenu } = usePlayer();
+  const { currentTrackId, isPlaying } = usePlayerState();
+  const { playTrack } = usePlayerActions();
   const {
     customPlaylists,
     recentSearches,
@@ -45,29 +61,42 @@ export default function SearchScreen() {
   const [results, setResults] = useState<SearchAllResult | null>(null);
   const [searching, setSearching] = useState(false);
 
-  const available = Math.max(280, width - Spacing.three * 2);
-  const cols = width < 520 ? 2 : Math.max(3, Math.floor((available + Spacing.three) / (188 + Spacing.three)));
-  const tileWidth = Math.min(188, Math.floor((available - Spacing.three * (cols - 1)) / cols));
+  const focusAnim = useSharedValue(0);
+  const searchBarAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: interpolate(focusAnim.value, [0, 1], [1, 1.012]) }],
+    borderColor: interpolateColor(
+      focusAnim.value,
+      [0, 1],
+      [CloudberryColors.border, CloudberryColors.primaryBright],
+    ),
+  }));
 
-  const seenTrackKeys = new Set<string>();
-  const allLibraryTracks = customPlaylists
-    .flatMap((p) => p.tracks)
-    .filter((t) => {
-      const k = t.localAudioKey ?? t.spotifyId ?? t.id;
-      if (seenTrackKeys.has(k)) return false;
-      seenTrackKeys.add(k);
-      return true;
-    });
+  const allLibraryTracks = useMemo(() => {
+    const seenTrackKeys = new Set<string>();
+    return customPlaylists
+      .flatMap((p) => p.tracks)
+      .filter((t) => {
+        const k = t.localAudioKey ?? t.spotifyId ?? t.id;
+        if (seenTrackKeys.has(k)) return false;
+        seenTrackKeys.add(k);
+        return true;
+      });
+  }, [customPlaylists]);
+
   const trimmed = query.trim();
   const lower = trimmed.toLowerCase();
 
-  const localMatches = trimmed
-    ? allLibraryTracks.filter(
-        (t) =>
-          t.title.toLowerCase().includes(lower) ||
-          t.artist.toLowerCase().includes(lower),
-      )
-    : [];
+  const localMatches = useMemo(
+    () =>
+      trimmed
+        ? allLibraryTracks.filter(
+            (t) =>
+              t.title.toLowerCase().includes(lower) ||
+              t.artist.toLowerCase().includes(lower),
+          )
+        : [],
+    [allLibraryTracks, lower, trimmed],
+  );
 
   useEffect(() => {
     if (!trimmed) return;
@@ -103,18 +132,86 @@ export default function SearchScreen() {
   };
 
   const bottomPadding =
-    TAB_BAR_HEIGHT + Math.max(insets.bottom, 8) + (currentTrack ? MINI_PLAYER_HEIGHT + 24 : 24);
+    TAB_BAR_HEIGHT + Math.max(insets.bottom, 8) + (currentTrackId ? MINI_PLAYER_HEIGHT + 24 : 24);
 
-  const remoteTracks = [...(results?.audiusTracks ?? []), ...(results?.itunesTracks ?? [])];
-  const artists = results?.artists ?? [];
+  const downloadedArtists = useMemo(
+    () => buildDownloadedArtists(customPlaylists),
+    [customPlaylists],
+  );
+
+  const visibleLocalMatches = useMemo(
+    () => localMatches.slice(0, MAX_LOCAL_SEARCH_RESULTS),
+    [localMatches],
+  );
+  const matchingDownloadedArtists = useMemo(() => {
+    if (!trimmed) return [];
+    return downloadedArtists
+      .filter((a) => a.name.toLowerCase().includes(lower))
+      .sort((a, b) => {
+        const aStarts = a.name.toLowerCase().startsWith(lower) ? 0 : 1;
+        const bStarts = b.name.toLowerCase().startsWith(lower) ? 0 : 1;
+        if (aStarts !== bStarts) return aStarts - bStarts;
+        return b.trackCount - a.trackCount;
+      })
+      .slice(0, 12);
+  }, [downloadedArtists, lower, trimmed]);
+  const remoteTracks = useMemo(
+    () => [...(results?.audiusTracks ?? []), ...(results?.itunesTracks ?? [])],
+    [results?.audiusTracks, results?.itunesTracks],
+  );
+  const remoteOnlyArtists = useMemo(() => {
+    const seenNames = new Set(matchingDownloadedArtists.map((a) => a.name.toLowerCase()));
+    const list: { id: string; name: string; artwork: string }[] = [];
+    for (const remote of results?.artists ?? []) {
+      const lowerName = remote.name.toLowerCase();
+      if (seenNames.has(lowerName)) continue;
+      seenNames.add(lowerName);
+      list.push({
+        id: remote.id,
+        name: remote.name,
+        artwork: remote.artwork,
+      });
+    }
+    return list.slice(0, 6);
+  }, [matchingDownloadedArtists, results?.artists]);
+
+  const handleSelectSearchArtist = useCallback(
+    (artistName: string) => {
+      addRecentSearch(trimmed);
+      router.push({
+        pathname: '/artist/[name]',
+        params: { name: encodeURIComponent(artistName), downloadedOnly: '1' },
+      });
+    },
+    [addRecentSearch, trimmed],
+  );
+
+  const handlePlayLocalMatch = useCallback(
+    (track: Track) => {
+      addRecentSearch(trimmed);
+      playTrack(track, localMatches, 'Your Playlists');
+    },
+    [addRecentSearch, localMatches, playTrack, trimmed],
+  );
+
+  const handlePlayRemoteMatch = useCallback(
+    (track: Track) => {
+      addRecentSearch(trimmed);
+      playTrack(track, remoteTracks, `Search: ${trimmed}`);
+    },
+    [addRecentSearch, playTrack, remoteTracks, trimmed],
+  );
 
   return (
     <View style={styles.root}>
       <BlueOmbreBackdrop variant="search" />
       <SafeAreaView style={styles.safeArea} edges={['top']}>
         <View style={styles.stickyHeader}>
-          <Text style={styles.title}>Search</Text>
-          <View style={styles.searchBar}>
+          <View style={styles.titleRow}>
+            <Text style={styles.title}>Search</Text>
+            <Image source={SNOOPY_THINK} style={styles.headerSnoopy} contentFit="contain" />
+          </View>
+          <Animated.View style={[styles.searchBar, searchBarAnimStyle]}>
             <SymbolView
               name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }}
               size={18}
@@ -124,6 +221,12 @@ export default function SearchScreen() {
               value={query}
               onChangeText={handleQueryChange}
               onSubmitEditing={handleSubmit}
+              onFocus={() =>
+                focusAnim.set(withTiming(1, { duration: 180, easing: Easing.out(Easing.cubic) }))
+              }
+              onBlur={() =>
+                focusAnim.set(withTiming(0, { duration: 180, easing: Easing.out(Easing.cubic) }))
+              }
               placeholder="Search your playlists or new music"
               placeholderTextColor={CloudberryColors.textMuted}
               style={styles.searchInput}
@@ -134,27 +237,33 @@ export default function SearchScreen() {
             {searching ? (
               <ActivityIndicator size="small" color={CloudberryColors.primaryBright} />
             ) : query.length > 0 ? (
-              <SpringPressable
-                onPress={() => handleQueryChange('')}
-                hitSlop={10}
-                hoverScale={1.15}
-                accessibilityLabel="Clear search">
-                <SymbolView
-                  name={{ ios: 'xmark.circle.fill', android: 'close', web: 'close' }}
-                  size={18}
-                  tintColor={CloudberryColors.textSecondary}
-                />
-              </SpringPressable>
+              <Animated.View entering={ZoomIn.duration(150)}>
+                <SpringPressable
+                  onPress={() => handleQueryChange('')}
+                  hitSlop={10}
+                  hoverScale={1.15}
+                  accessibilityLabel="Clear search">
+                  <SymbolView
+                    name={{ ios: 'xmark.circle.fill', android: 'close', web: 'close' }}
+                    size={18}
+                    tintColor={CloudberryColors.textSecondary}
+                  />
+                </SpringPressable>
+              </Animated.View>
             ) : null}
-          </View>
+          </Animated.View>
         </View>
 
         <ScrollView
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
           contentContainerStyle={[styles.content, { paddingBottom: bottomPadding }]}>
-          {!trimmed ? (
-            <>
+          <Animated.View
+            key={trimmed ? 'results' : 'browse'}
+            entering={FadeIn.duration(200)}
+            style={styles.sectionStack}>
+            {!trimmed ? (
+              <>
               {recentSearches.length > 0 && (
                 <View style={styles.section}>
                   <View style={styles.sectionRow}>
@@ -193,59 +302,41 @@ export default function SearchScreen() {
                 </View>
               )}
 
-              <View style={styles.section}>
-                <Text style={styles.sectionTitle}>Your playlists</Text>
-                <View style={styles.playlistRow}>
-                  {customPlaylists.map((playlist) => (
-                    <SpringPressable
-                      key={playlist.id}
-                      haptic
-                      hoverScale={1.03}
-                      hoverLift={-4}
-                      containerStyle={{ width: tileWidth }}
-                      onPress={() =>
-                        router.push({
-                          pathname: '/collection/[id]',
-                          params: { id: playlist.id },
-                        })
-                      }
-                      style={styles.playlistTile}>
-                      {playlist.artwork ? (
-                        <Image
-                          source={{ uri: playlist.artwork }}
-                          style={styles.playlistTileArt}
-                          contentFit="cover"
-                        />
-                      ) : null}
-                      <Text style={styles.playlistTileTitle} numberOfLines={1}>
-                        {playlist.title}
-                      </Text>
-                      <Text style={styles.playlistTileSub}>
-                        {playlist.tracks.length} songs
-                      </Text>
-                    </SpringPressable>
-                  ))}
-                </View>
-              </View>
+              <PlaylistCarousel title="Your playlists" playlists={customPlaylists} />
+
+              {downloadedArtists.length > 0 && (
+                <ArtistCarousel title="Artists" artists={downloadedArtists} />
+              )}
             </>
           ) : (
             <>
+              {matchingDownloadedArtists.length > 0 && (
+                <ArtistCarousel
+                  title="Artists"
+                  artists={matchingDownloadedArtists}
+                  onArtistPress={handleSelectSearchArtist}
+                />
+              )}
+
               {localMatches.length > 0 && (
                 <View style={styles.section}>
                   <Text style={styles.sectionTitle}>In your playlists</Text>
                   <View style={styles.trackList}>
-                    {localMatches.map((track, idx) => (
+                    {visibleLocalMatches.map((track, idx) => (
                       <TrackRow
                         key={`${track.id}-${idx}`}
                         track={track}
-                        onPress={() => {
-                          addRecentSearch(trimmed);
-                          playTrack(track, localMatches, 'Your Playlists');
-                        }}
-                        onMorePress={() => openTrackMenu(track)}
+                        isCurrent={track.id === currentTrackId}
+                        isPlaying={isPlaying && track.id === currentTrackId}
+                        onPressTrack={handlePlayLocalMatch}
                       />
                     ))}
                   </View>
+                  {localMatches.length > MAX_LOCAL_SEARCH_RESULTS && (
+                    <Text style={styles.moreResultsHint}>
+                      Showing {MAX_LOCAL_SEARCH_RESULTS} of {localMatches.length} matches — type more to narrow
+                    </Text>
+                  )}
                 </View>
               )}
 
@@ -253,26 +344,26 @@ export default function SearchScreen() {
                 <View style={styles.section}>
                   <Text style={styles.sectionTitle}>More results</Text>
                   <View style={styles.trackList}>
-                    {remoteTracks.slice(0, 14).map((track) => (
+                    {remoteTracks.slice(0, 14).map((track, idx) => (
                       <TrackRow
-                        key={track.id}
+                        key={`${track.id}-${idx}`}
                         track={track}
-                        onPress={() => {
-                          addRecentSearch(trimmed);
-                          playTrack(track, remoteTracks, `Search: ${trimmed}`);
-                        }}
-                        onMorePress={() => openTrackMenu(track)}
+                        isCurrent={track.id === currentTrackId}
+                        isPlaying={isPlaying && track.id === currentTrackId}
+                        onPressTrack={handlePlayRemoteMatch}
                       />
                     ))}
                   </View>
                 </View>
               )}
 
-              {artists.length > 0 && (
+              {remoteOnlyArtists.length > 0 && (
                 <View style={styles.section}>
-                  <Text style={styles.sectionTitle}>Artists</Text>
+                  <Text style={styles.sectionTitle}>
+                    {matchingDownloadedArtists.length > 0 ? 'More artists' : 'Artists'}
+                  </Text>
                   <View style={styles.trackList}>
-                    {artists.slice(0, 6).map((artist) => (
+                    {remoteOnlyArtists.map((artist) => (
                       <SpringPressable
                         key={artist.id}
                         hoverScale={1.01}
@@ -290,6 +381,7 @@ export default function SearchScreen() {
                             source={{ uri: artist.artwork }}
                             style={styles.artistThumb}
                             contentFit="cover"
+                            cachePolicy="memory-disk"
                           />
                         ) : (
                           <View style={styles.artistThumbFallback}>
@@ -321,14 +413,20 @@ export default function SearchScreen() {
                 </View>
               )}
 
-              {!searching && localMatches.length === 0 && remoteTracks.length === 0 && (
+              {!searching &&
+                matchingDownloadedArtists.length === 0 &&
+                localMatches.length === 0 &&
+                remoteTracks.length === 0 &&
+                remoteOnlyArtists.length === 0 && (
                 <View style={styles.emptyBox}>
+                  <Image source={SNOOPY_THINK} style={styles.emptySnoopy} contentFit="contain" />
                   <Text style={styles.emptyTitle}>No results for &ldquo;{trimmed}&rdquo;</Text>
                   <Text style={styles.emptySub}>Try another song title or artist name.</Text>
                 </View>
               )}
             </>
           )}
+          </Animated.View>
         </ScrollView>
       </SafeAreaView>
     </View>
@@ -348,6 +446,15 @@ const styles = StyleSheet.create({
     paddingTop: Spacing.two,
     paddingBottom: Spacing.two,
     gap: Spacing.two,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  headerSnoopy: {
+    width: 44,
+    height: 44,
   },
   title: {
     color: CloudberryColors.text,
@@ -375,6 +482,8 @@ const styles = StyleSheet.create({
   content: {
     paddingHorizontal: Spacing.three,
     paddingTop: Spacing.one,
+  },
+  sectionStack: {
     gap: Spacing.four,
   },
   section: {
@@ -423,38 +532,15 @@ const styles = StyleSheet.create({
     fontFamily: FontFamily.semibold,
     fontSize: 13,
   },
-  playlistRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: Spacing.three,
-  },
-  playlistTile: {
-    width: '100%',
-    backgroundColor: CloudberryColors.surfaceElevated,
-    borderWidth: 1,
-    borderColor: CloudberryColors.border,
-    borderRadius: Radius.lg,
-    padding: Spacing.two,
-    gap: 6,
-  },
-  playlistTileArt: {
-    width: '100%',
-    aspectRatio: 1,
-    borderRadius: Radius.md,
-  },
-  playlistTileTitle: {
-    color: CloudberryColors.text,
-    fontFamily: FontFamily.bold,
-    fontSize: 14.5,
-    letterSpacing: -0.2,
-  },
-  playlistTileSub: {
-    color: CloudberryColors.textSecondary,
-    fontFamily: FontFamily.medium,
-    fontSize: 12,
-  },
   trackList: {
     gap: Spacing.half,
+  },
+  moreResultsHint: {
+    color: CloudberryColors.textMuted,
+    fontFamily: FontFamily.medium,
+    fontSize: 12,
+    paddingHorizontal: Spacing.one,
+    paddingTop: Spacing.one,
   },
   artistRow: {
     flexDirection: 'row',
@@ -503,6 +589,11 @@ const styles = StyleSheet.create({
     padding: Spacing.four,
     alignItems: 'center',
     gap: Spacing.one,
+  },
+  emptySnoopy: {
+    width: 76,
+    height: 76,
+    marginBottom: 4,
   },
   emptyTitle: {
     color: CloudberryColors.text,

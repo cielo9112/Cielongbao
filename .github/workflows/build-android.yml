@@ -1,19 +1,29 @@
 name: Build Android APK
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-android:
     runs-on: ubuntu-latest
     steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h
+
       - name: Checkout code
         uses: actions/checkout@v4
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Setup Java (JDK 17)
         uses: actions/setup-java@v4
@@ -28,16 +38,32 @@ jobs:
         run: sed -i '/foojay-resolver-convention/d' node_modules/@react-native/gradle-plugin/settings.gradle.kts
 
       - name: Expo Prebuild (Android)
-        run: npx expo prebuild --platform android
+        run: npx expo prebuild --platform android --clean
+
+      - name: Increase Gradle heap for bundled audio assets
+        run: sed -i 's/-Xmx2048m -XX:MaxMetaspaceSize=512m/-Xmx4096m -XX:MaxMetaspaceSize=1024m/' android/gradle.properties
 
       - name: Build Release APK
         working-directory: android
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease
+          ./gradlew assembleRelease --no-daemon
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: android-release-apk
           path: android/app/build/outputs/apk/release/app-release.apk
+          compression-level: 0
+
+      - name: Publish APK to GitHub Releases
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete android-latest --yes --cleanup-tag || true
+          gh release create android-latest "android/app/build/outputs/apk/release/app-release.apk#Cloudberry-release.apk" \
+            --title "Android Build (Release APK)" \
+            --notes "Release Android APK built automatically from main."

@@ -1,90 +1,156 @@
 import { Image } from 'expo-image';
 import { SymbolView } from 'expo-symbols';
+import { memo, useEffect, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
+  cancelAnimation,
+  Easing,
+  FadeIn,
+  interpolate,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
   withTiming,
+  ZoomIn,
 } from 'react-native-reanimated';
 
 import { EqualizerBars } from '@/components/EqualizerBars';
 import { HeartButton } from '@/components/HeartButton';
 import { CloudberryColors, FontFamily, formatTime, Radius, Spacing } from '@/constants/theme';
-import { usePlayer } from '@/context/PlayerContext';
+import { usePlayerActions } from '@/context/PlayerContext';
 import type { Track } from '@/types/music';
+import { preloadTrackAudio } from '@/utils/audioPreload';
+
+export const TRACK_ROW_HEIGHT = 68;
 
 type TrackRowProps = {
   track: Track;
   index?: number;
+  isCurrent?: boolean;
+  isPlaying?: boolean;
   showArtwork?: boolean;
-  onPress: () => void;
+  accentColor?: string;
+  activeBorderColor?: string;
+  onPress?: () => void;
+  onPressTrack?: (track: Track) => void;
   onMorePress?: () => void;
 };
 
-export function TrackRow({
+export const TrackRow = memo(function TrackRow({
   track,
   index,
+  isCurrent = false,
+  isPlaying = false,
   showArtwork = true,
+  accentColor,
+  activeBorderColor,
   onPress,
+  onPressTrack,
   onMorePress,
 }: TrackRowProps) {
-  const { currentTrack, isPlaying, openTrackMenu } = usePlayer();
-  const isCurrent = currentTrack?.id === track.id;
+  const { openTrackMenu } = usePlayerActions();
+  const [webHovered, setWebHovered] = useState(false);
 
-  const scale = useSharedValue(1);
-  const translateX = useSharedValue(0);
-  const hoverOpacity = useSharedValue(0);
+  const activeProgress = useSharedValue(isCurrent ? 1 : 0);
+  const pressScale = useSharedValue(1);
 
-  const rowAnimStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }, { translateX: translateX.value }],
+  useEffect(() => {
+    activeProgress.set(
+      withTiming(isCurrent ? 1 : 0, {
+        duration: isCurrent ? 220 : 180,
+        easing: Easing.out(Easing.cubic),
+      }),
+    );
+    return () => {
+      cancelAnimation(activeProgress);
+      cancelAnimation(pressScale);
+    };
+  }, [activeProgress, isCurrent, pressScale]);
+
+  const rowScaleStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: pressScale.value }],
   }));
 
-  const hoverPlayStyle = useAnimatedStyle(() => ({
-    opacity: hoverOpacity.value,
+  const activeBgStyle = useAnimatedStyle(() => ({
+    opacity: activeProgress.value,
+    transform: [{ scale: interpolate(activeProgress.value, [0, 1], [0.97, 1]) }],
   }));
 
-  const handleHoverIn = () => {
-    translateX.set(withSpring(4, { damping: 18, stiffness: 280 }));
-    hoverOpacity.set(withTiming(1, { duration: 140 }));
-  };
+  const artworkScaleStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: interpolate(activeProgress.value, [0, 1], [1, 1.045]) }],
+  }));
 
-  const handleHoverOut = () => {
-    translateX.set(withSpring(0, { damping: 18, stiffness: 280 }));
-    hoverOpacity.set(withTiming(0, { duration: 140 }));
-  };
-
-  const handlePressIn = () => {
-    scale.set(withSpring(0.98, { damping: 14, stiffness: 340 }));
-  };
-
-  const handlePressOut = () => {
-    scale.set(withSpring(1, { damping: 14, stiffness: 280 }));
+  const handleRowPress = () => {
+    if (onPressTrack) {
+      onPressTrack(track);
+    } else {
+      onPress?.();
+    }
   };
 
   return (
-    <Pressable
-      onPress={onPress}
-      onHoverIn={handleHoverIn}
-      onHoverOut={handleHoverOut}
-      onPressIn={handlePressIn}
-      onPressOut={handlePressOut}
-      style={Platform.OS === 'web' ? styles.webCursor : undefined}>
-      <Animated.View style={[styles.row, isCurrent && styles.rowActive, rowAnimStyle]}>
+    <Animated.View style={rowScaleStyle}>
+      <Pressable
+        onPress={handleRowPress}
+        onPressIn={() => {
+          pressScale.set(withSpring(0.975, { damping: 14, stiffness: 360 }));
+          preloadTrackAudio(track);
+        }}
+        onPressOut={() => {
+          pressScale.set(withSpring(1, { damping: 14, stiffness: 280 }));
+        }}
+        onHoverIn={
+          Platform.OS === 'web'
+            ? () => {
+                setWebHovered(true);
+                preloadTrackAudio(track);
+              }
+            : undefined
+        }
+        onHoverOut={Platform.OS === 'web' ? () => setWebHovered(false) : undefined}
+        style={[
+          styles.row,
+          webHovered && !isCurrent && styles.rowHovered,
+          Platform.OS === 'web' && styles.webCursor,
+        ]}>
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.rowActiveBg,
+            activeBorderColor ? { borderColor: activeBorderColor } : null,
+            activeBgStyle,
+          ]}
+        />
+
         {typeof index === 'number' && (
           <View style={styles.indexSlot}>
             {isCurrent ? (
-              <EqualizerBars isPlaying={isPlaying} size={13} />
+              <Animated.View key="eq" entering={ZoomIn.duration(180)}>
+                <EqualizerBars
+                  isPlaying={isPlaying}
+                  size={13}
+                  color={accentColor ?? CloudberryColors.primaryBright}
+                />
+              </Animated.View>
             ) : (
-              <Text style={styles.indexText}>{index + 1}</Text>
+              <Animated.Text key="idx" entering={FadeIn.duration(160)} style={styles.indexText}>
+                {index + 1}
+              </Animated.Text>
             )}
           </View>
         )}
 
         {showArtwork && (
-          <View style={styles.artworkWrap}>
+          <Animated.View style={[styles.artworkWrap, artworkScaleStyle]}>
             {track.artwork ? (
-              <Image source={{ uri: track.artwork }} style={styles.artwork} contentFit="cover" />
+              <Image
+                source={{ uri: track.artwork }}
+                style={styles.artwork}
+                contentFit="cover"
+                cachePolicy="memory-disk"
+                recyclingKey={track.id}
+                transition={0}
+              />
             ) : (
               <View style={[styles.artworkFallback, { backgroundColor: track.accentColor }]}>
                 <SymbolView
@@ -98,20 +164,26 @@ export function TrackRow({
               <View style={styles.artworkOverlay}>
                 <EqualizerBars isPlaying={isPlaying} size={14} color="#FFFFFF" />
               </View>
-            ) : (
-              <Animated.View style={[styles.artworkOverlay, hoverPlayStyle]} pointerEvents="none">
+            ) : webHovered ? (
+              <View style={styles.artworkOverlay} pointerEvents="none">
                 <SymbolView
                   name={{ ios: 'play.fill', android: 'play_arrow', web: 'play_arrow' }}
                   size={18}
                   tintColor="#FFFFFF"
                 />
-              </Animated.View>
-            )}
-          </View>
+              </View>
+            ) : null}
+          </Animated.View>
         )}
 
         <View style={styles.meta}>
-          <Text style={[styles.title, isCurrent && styles.titleActive]} numberOfLines={1}>
+          <Text
+            style={[
+              styles.title,
+              isCurrent && styles.titleActive,
+              isCurrent && accentColor ? { color: accentColor } : null,
+            ]}
+            numberOfLines={1}>
             {track.title}
           </Text>
           <Text style={styles.artist} numberOfLines={1}>
@@ -125,7 +197,11 @@ export function TrackRow({
           <Pressable
             onPress={(e) => {
               e?.stopPropagation?.();
-              (onMorePress ?? (() => openTrackMenu(track)))();
+              if (onMorePress) {
+                onMorePress();
+              } else {
+                openTrackMenu(track);
+              }
             }}
             hitSlop={10}
             accessibilityRole="button"
@@ -138,16 +214,18 @@ export function TrackRow({
             />
           </Pressable>
         </View>
-      </Animated.View>
-    </Pressable>
+      </Pressable>
+    </Animated.View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   webCursor: {
     cursor: 'pointer' as never,
   },
   row: {
+    position: 'relative',
+    height: TRACK_ROW_HEIGHT,
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: Spacing.two,
@@ -155,8 +233,13 @@ const styles = StyleSheet.create({
     borderRadius: Radius.md,
     gap: Spacing.two,
   },
-  rowActive: {
-    backgroundColor: 'rgba(255, 255, 255, 0.85)',
+  rowHovered: {
+    backgroundColor: 'rgba(255, 255, 255, 0.48)',
+  },
+  rowActiveBg: {
+    ...StyleSheet.absoluteFill,
+    borderRadius: Radius.md,
+    backgroundColor: 'rgba(255, 255, 255, 0.88)',
     borderWidth: 1,
     borderColor: CloudberryColors.border,
   },

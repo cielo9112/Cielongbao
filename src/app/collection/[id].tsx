@@ -2,26 +2,32 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router, useLocalSearchParams } from 'expo-router';
 import { SymbolView } from 'expo-symbols';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Modal,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
-  Share,
+  ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import Animated, {
+  Easing,
   Extrapolation,
   interpolate,
   useAnimatedScrollHandler,
   useAnimatedStyle,
   useSharedValue,
+  withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AnimatedDialogModal } from '@/components/AnimatedSheetModal';
 import { BlueOmbreBackdrop } from '@/components/BlueOmbreBackdrop';
+import { ColorPickerPanel } from '@/components/ColorPickerPanel';
 import { SpringPressable } from '@/components/SpringPressable';
 import { TrackRow } from '@/components/TrackRow';
 import {
@@ -33,10 +39,18 @@ import {
   Spacing,
 } from '@/constants/theme';
 import { useLibrary } from '@/context/LibraryContext';
-import { usePlayer } from '@/context/PlayerContext';
+import { usePlayerActions, usePlayerState } from '@/context/PlayerContext';
 import { fetchGenreCollection, fetchItunesAlbumTracks } from '@/services/musicApi';
-import type { Collection } from '@/types/music';
+import type { Collection, Track } from '@/types/music';
+import { preloadTracksBatch } from '@/utils/audioPreload';
 import { pickPlaylistImage } from '@/utils/pickPlaylistImage';
+import { buildPlaylistTheme } from '@/utils/playlistTheme';
+
+const SNOOPY_HEART = require('@/assets/images/snoopy-heart.png');
+const SNOOPY_HEADPHONES = require('@/assets/images/snoopy-headphones.png');
+const SNOOPY_CLOUD = require('@/assets/images/snoopy-cloud.png');
+
+const AnimatedFlatList = Animated.FlatList;
 
 export default function CollectionDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -46,26 +60,37 @@ export default function CollectionDetailScreen() {
     localTracks,
     customPlaylists,
     updatePlaylistArtwork,
+    updatePlaylistColor,
+    renamePlaylist,
     deletePlaylist,
     removeTrackFromPlaylist,
     getCachedCollection,
   } = useLibrary();
-  const {
-    currentTrack,
-    isPlaying,
-    playTrack,
-    playShuffledList,
-    togglePlayPause,
-    shuffle,
-    openTrackMenu,
-    showToast,
-  } = usePlayer();
+  const { currentTrackId, isPlaying, shuffle } = usePlayerState();
+  const { playTrack, playShuffledList, togglePlayPause, showToast } =
+    usePlayerActions();
 
   const [remoteCollection, setRemoteCollection] = useState<Collection | null>(null);
   const [loading, setLoading] = useState(false);
   const [deleteConfirmVisible, setDeleteConfirmVisible] = useState(false);
+  const [colorModalVisible, setColorModalVisible] = useState(false);
+  const [draftColor, setDraftColor] = useState<string>(CloudberryColors.primary);
+  const [renameModalVisible, setRenameModalVisible] = useState(false);
+  const [draftTitle, setDraftTitle] = useState('');
 
   const scrollY = useSharedValue(0);
+  const enterProgress = useSharedValue(Platform.OS === 'web' ? 0 : 1);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    enterProgress.set(withTiming(1, { duration: 220, easing: Easing.out(Easing.cubic) }));
+  }, [enterProgress]);
+
+  const webEnterStyle = useAnimatedStyle(() => ({
+    opacity: enterProgress.value,
+    transform: [{ translateY: interpolate(enterProgress.value, [0, 1], [16, 0]) }],
+  }));
+
   const scrollHandler = useAnimatedScrollHandler((event) => {
     scrollY.value = event.contentOffset.y;
   });
@@ -158,46 +183,83 @@ export default function CollectionDetailScreen() {
           };
 
   const tracks = resolvedCollection.tracks;
-  const isCollectionPlaying =
-    Boolean(currentTrack) && tracks.some((t) => t.id === currentTrack?.id);
 
-  const handlePlayAll = () => {
+  useEffect(() => {
+    preloadTracksBatch(tracks, 2);
+  }, [tracks]);
+  const playlistTheme = useMemo(
+    () =>
+      resolvedCollection.themeColor
+        ? buildPlaylistTheme(resolvedCollection.themeColor)
+        : null,
+    [resolvedCollection.themeColor],
+  );
+  const draftTheme = useMemo(() => buildPlaylistTheme(draftColor), [draftColor]);
+  const isCollectionPlaying =
+    Boolean(currentTrackId) && tracks.some((t) => t.id === currentTrackId);
+
+  const handlePlayAll = useCallback(() => {
     if (tracks.length === 0) return;
     if (isCollectionPlaying) {
       togglePlayPause();
     } else {
       playTrack(tracks[0], tracks, resolvedCollection.title);
     }
-  };
+  }, [isCollectionPlaying, playTrack, resolvedCollection.title, togglePlayPause, tracks]);
 
-  const handleShufflePlay = () => {
+  const handleShufflePlay = useCallback(() => {
     if (tracks.length === 0) return;
     playShuffledList(tracks, resolvedCollection.title);
-  };
+  }, [playShuffledList, resolvedCollection.title, tracks]);
 
-  const handleShare = async () => {
-    try {
-      await Share.share({
-        message: `Listening to "${resolvedCollection.title}" (${tracks.length} songs) on Cloudberry`,
-      });
-    } catch {
-      // Ignore cancelled share
-    }
-  };
-
-  const handleChangeArtwork = async () => {
+  const handleChangeArtwork = useCallback(async () => {
     if (!customMatch) return;
     const uri = await pickPlaylistImage();
     if (uri) {
       updatePlaylistArtwork(customMatch.id, uri);
       showToast('Playlist picture updated');
     }
-  };
+  }, [customMatch, showToast, updatePlaylistArtwork]);
 
-  const handleDeletePlaylist = () => {
+  const handleDeletePlaylist = useCallback(() => {
     if (!customMatch) return;
     setDeleteConfirmVisible(true);
-  };
+  }, [customMatch]);
+
+  const handleOpenColorPicker = useCallback(() => {
+    if (!customMatch) return;
+    setDraftColor(customMatch.themeColor ?? CloudberryColors.primary);
+    setColorModalVisible(true);
+  }, [customMatch]);
+
+  const handleApplyColor = useCallback(() => {
+    if (!customMatch) return;
+    updatePlaylistColor(customMatch.id, draftColor);
+    setColorModalVisible(false);
+    showToast('Playlist theme updated');
+  }, [customMatch, draftColor, showToast, updatePlaylistColor]);
+
+  const handleResetColor = useCallback(() => {
+    if (!customMatch) return;
+    updatePlaylistColor(customMatch.id, undefined);
+    setColorModalVisible(false);
+    showToast('Reset playlist to Cloudberry Blue');
+  }, [customMatch, showToast, updatePlaylistColor]);
+
+  const handleOpenRename = useCallback(() => {
+    if (!customMatch) return;
+    setDraftTitle(customMatch.title);
+    setRenameModalVisible(true);
+  }, [customMatch]);
+
+  const handleSaveRename = useCallback(() => {
+    if (!customMatch) return;
+    const clean = draftTitle.trim();
+    if (!clean) return;
+    renamePlaylist(customMatch.id, clean);
+    setRenameModalVisible(false);
+    showToast(`Renamed to "${clean}"`);
+  }, [customMatch, draftTitle, renamePlaylist, showToast]);
 
   const confirmDeletePlaylist = () => {
     if (!customMatch) return;
@@ -213,69 +275,58 @@ export default function CollectionDetailScreen() {
   };
 
   const bottomPadding =
-    Math.max(insets.bottom, 16) + (currentTrack ? MINI_PLAYER_HEIGHT + 24 : 24);
+    Math.max(insets.bottom, 16) + (currentTrackId ? MINI_PLAYER_HEIGHT + 24 : 24);
 
-  return (
-    <View style={styles.root}>
-      <BlueOmbreBackdrop variant="detail" />
-
-      {/* Sticky Top Header */}
-      <View
-        style={[
-          styles.stickyHeader,
-          { paddingTop: Math.max(insets.top, 10) + 4 },
-        ]}>
-        <SpringPressable
-          onPress={() => router.back()}
-          hitSlop={10}
-          hoverScale={1.1}
-          style={styles.backBtn}
-          accessibilityLabel="Go back">
-          <SymbolView
-            name={{ ios: 'chevron.left', android: 'arrow_back', web: 'arrow_back' }}
-            size={20}
-            tintColor={CloudberryColors.text}
-          />
-        </SpringPressable>
-
-        <Animated.Text style={[styles.stickyTitle, stickyTitleStyle]} numberOfLines={1}>
-          {resolvedCollection.title}
-        </Animated.Text>
-
-        <View style={styles.topRightPlaceholder} />
-      </View>
-
-      <Animated.ScrollView
-        onScroll={scrollHandler}
-        scrollEventThrottle={16}
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={{ paddingBottom: bottomPadding }}>
+  const listHeader = useMemo(
+    () => (
+      <View>
         {resolvedCollection.artwork ? (
           <View pointerEvents="none" style={styles.heroBgWrap}>
             <Image
               source={{ uri: resolvedCollection.artwork }}
               style={styles.heroBgImage}
               contentFit="cover"
-              blurRadius={20}
+              cachePolicy="memory-disk"
+              blurRadius={12}
             />
             <LinearGradient
-              colors={['rgba(247, 251, 255, 0.25)', 'rgba(237, 247, 255, 0.72)', CloudberryColors.background]}
+              colors={
+                playlistTheme
+                  ? ([
+                      'rgba(255, 255, 255, 0.22)',
+                      playlistTheme.heroFadeMid,
+                      playlistTheme.heroFadeBottom,
+                    ] as const)
+                  : ([
+                      'rgba(247, 251, 255, 0.25)',
+                      'rgba(237, 247, 255, 0.72)',
+                      CloudberryColors.background,
+                    ] as const)
+              }
               style={StyleSheet.absoluteFill}
             />
           </View>
         ) : null}
 
         <View style={[styles.hero, { paddingTop: Math.max(insets.top, 14) + 52 }]}>
-          <Animated.View style={[styles.heroArtworkBox, heroArtStyle]}>
+          <Animated.View
+            style={[
+              styles.heroArtworkBox,
+              playlistTheme
+                ? { borderColor: playlistTheme.border, shadowColor: playlistTheme.accent }
+                : null,
+              heroArtStyle,
+            ]}>
             {resolvedCollection.artwork ? (
               <Image
                 source={{ uri: resolvedCollection.artwork }}
                 style={styles.heroArtwork}
                 contentFit="cover"
+                cachePolicy="memory-disk"
               />
             ) : (
               <LinearGradient
-                colors={CloudberryGradients.likedTile}
+                colors={playlistTheme ? playlistTheme.fallbackGradient : CloudberryGradients.likedTile}
                 style={styles.heroArtworkFallback}>
                 <SymbolView
                   name={
@@ -284,46 +335,80 @@ export default function CollectionDetailScreen() {
                       : { ios: 'music.note.list', android: 'queue_music', web: 'queue_music' }
                   }
                   size={66}
-                  tintColor="#FFFFFF"
+                  tintColor={playlistTheme?.onAccent ?? '#FFFFFF'}
                 />
               </LinearGradient>
             )}
           </Animated.View>
 
           <View style={styles.heroText}>
-            <Text style={styles.heroTitle}>{resolvedCollection.title}</Text>
+            {customMatch ? (
+              <Pressable onPress={handleOpenRename} accessibilityLabel="Rename playlist">
+                <Text style={styles.heroTitle}>{resolvedCollection.title}</Text>
+              </Pressable>
+            ) : (
+              <Text style={styles.heroTitle}>{resolvedCollection.title}</Text>
+            )}
             <Text style={styles.heroSub}>{resolvedCollection.subtitle}</Text>
           </View>
 
           {/* Controls Bar */}
           <View style={styles.controlsBar}>
             <View style={styles.leftActions}>
-              <SpringPressable onPress={handleShare} hoverScale={1.1} style={styles.actionCircle}>
-                <SymbolView
-                  name={{ ios: 'square.and.arrow.up', android: 'share', web: 'share' }}
-                  size={18}
-                  tintColor={CloudberryColors.text}
-                />
-              </SpringPressable>
-
               {customMatch && (
                 <>
                   <SpringPressable
+                    onPress={handleOpenRename}
+                    hoverScale={1.1}
+                    style={[
+                      styles.actionCircle,
+                      playlistTheme ? { borderColor: playlistTheme.border } : null,
+                    ]}
+                    accessibilityLabel="Rename playlist">
+                    <SymbolView
+                      name={{ ios: 'pencil', android: 'edit', web: 'edit' }}
+                      size={18}
+                      tintColor={playlistTheme?.readableAccent ?? CloudberryColors.primaryBright}
+                    />
+                  </SpringPressable>
+
+                  <SpringPressable
                     onPress={handleChangeArtwork}
                     hoverScale={1.1}
-                    style={styles.actionCircle}
+                    style={[
+                      styles.actionCircle,
+                      playlistTheme ? { borderColor: playlistTheme.border } : null,
+                    ]}
                     accessibilityLabel="Change playlist picture">
                     <SymbolView
                       name={{ ios: 'photo.on.rectangle.angled', android: 'add_photo_alternate', web: 'add_photo_alternate' }}
                       size={18}
-                      tintColor={CloudberryColors.primaryBright}
+                      tintColor={playlistTheme?.readableAccent ?? CloudberryColors.primaryBright}
+                    />
+                  </SpringPressable>
+
+                  <SpringPressable
+                    onPress={handleOpenColorPicker}
+                    hoverScale={1.1}
+                    style={[
+                      styles.actionCircle,
+                      playlistTheme ? { borderColor: playlistTheme.border } : null,
+                    ]}
+                    accessibilityLabel="Change playlist theme color">
+                    <SymbolView
+                      name={{ ios: 'paintpalette.fill', android: 'palette', web: 'palette' }}
+                      size={18}
+                      tintColor={playlistTheme?.readableAccent ?? CloudberryColors.primaryBright}
                     />
                   </SpringPressable>
 
                   <SpringPressable
                     onPress={handleDeletePlaylist}
                     hoverScale={1.1}
-                    style={styles.actionCircle}
+                    style={[
+                      styles.actionCircle,
+                      playlistTheme ? { borderColor: playlistTheme.border } : null,
+                    ]}
                     accessibilityLabel="Delete playlist">
                     <SymbolView
                       name={{ ios: 'trash', android: 'delete', web: 'delete' }}
@@ -344,7 +429,11 @@ export default function CollectionDetailScreen() {
                 <SymbolView
                   name={{ ios: 'shuffle', android: 'shuffle', web: 'shuffle' }}
                   size={20}
-                  tintColor={shuffle ? CloudberryColors.primaryBright : CloudberryColors.textSecondary}
+                  tintColor={
+                    shuffle
+                      ? (playlistTheme?.readableAccent ?? CloudberryColors.primaryBright)
+                      : CloudberryColors.textSecondary
+                  }
                 />
               </SpringPressable>
 
@@ -354,7 +443,18 @@ export default function CollectionDetailScreen() {
                 hoverScale={1.08}
                 scaleTo={0.9}
                 haptic
-                style={[styles.playFab, tracks.length === 0 && styles.disabled]}>
+                style={[
+                  styles.playFab,
+                  playlistTheme
+                    ? {
+                        backgroundColor: playlistTheme.accent,
+                        shadowColor: playlistTheme.accent,
+                        borderWidth: 1,
+                        borderColor: playlistTheme.border,
+                      }
+                    : null,
+                  tracks.length === 0 && styles.disabled,
+                ]}>
                 <SymbolView
                   name={
                     isCollectionPlaying && isPlaying
@@ -362,73 +462,181 @@ export default function CollectionDetailScreen() {
                       : { ios: 'play.fill', android: 'play_arrow', web: 'play_arrow' }
                   }
                   size={24}
-                  tintColor="#FFFFFF"
+                  tintColor={playlistTheme?.onAccent ?? '#FFFFFF'}
                 />
               </SpringPressable>
             </View>
           </View>
         </View>
+      </View>
+    ),
+    [
+      customMatch,
+      handleChangeArtwork,
+      handleDeletePlaylist,
+      handleOpenColorPicker,
+      handleOpenRename,
+      handlePlayAll,
+      handleShufflePlay,
+      heroArtStyle,
+      insets.top,
+      isCollectionPlaying,
+      isPlaying,
+      playlistTheme,
+      resolvedCollection.artwork,
+      resolvedCollection.kind,
+      resolvedCollection.subtitle,
+      resolvedCollection.title,
+      shuffle,
+      tracks.length,
+    ],
+  );
 
-        <View style={styles.trackSection}>
-          {loading ? (
-            <View style={styles.loadingBox}>
-              <ActivityIndicator size="large" color={CloudberryColors.primaryBright} />
-              <Text style={styles.loadingText}>Loading songs...</Text>
-            </View>
-          ) : tracks.length === 0 ? (
-            <View style={styles.emptyBox}>
-              <Text style={styles.emptyTitle}>No songs here yet</Text>
-              <Text style={styles.emptySub}>
-                Heart songs or add tracks using the ... menu anywhere in Cloudberry.
-              </Text>
-            </View>
-          ) : (
-            tracks.map((track, idx) => (
-              <View key={`${track.id}-${idx}`} style={styles.trackRowWrap}>
-                <View style={styles.trackRowFlex}>
-                  <TrackRow
-                    track={track}
-                    index={idx}
-                    onPress={() => playTrack(track, tracks, resolvedCollection.title)}
-                    onMorePress={() => openTrackMenu(track)}
-                  />
-                </View>
-                {customMatch && !customMatch.spotifyPlaylistId && (
-                  <Pressable
-                    onPress={() => removeTrackFromPlaylist(customMatch.id, track.id)}
-                    hitSlop={8}
-                    style={styles.removeBtn}>
-                    <SymbolView
-                      name={{ ios: 'xmark', android: 'close', web: 'close' }}
-                      size={15}
-                      tintColor={CloudberryColors.textMuted}
-                    />
-                  </Pressable>
-                )}
-              </View>
-            ))
-          )}
+  const listEmpty = useMemo(
+    () =>
+      loading ? (
+        <View style={styles.loadingBox}>
+          <Image source={SNOOPY_CLOUD} style={styles.loadingSnoopy} contentFit="contain" />
+          <ActivityIndicator
+            size="large"
+            color={playlistTheme?.readableAccent ?? CloudberryColors.primaryBright}
+          />
+          <Text style={styles.loadingText}>Loading songs...</Text>
         </View>
-      </Animated.ScrollView>
+      ) : (
+        <View
+          style={[
+            styles.emptyBox,
+            playlistTheme ? { borderColor: playlistTheme.border } : null,
+          ]}>
+          <Image
+            source={resolvedCollection.kind === 'liked' ? SNOOPY_HEART : SNOOPY_HEADPHONES}
+            style={styles.emptySnoopy}
+            contentFit="contain"
+          />
+          <Text style={styles.emptyTitle}>No songs here yet</Text>
+          <Text style={styles.emptySub}>
+            Heart songs or add tracks using the ... menu anywhere in Cloudberry.
+          </Text>
+        </View>
+      ),
+    [loading, playlistTheme, resolvedCollection.kind],
+  );
 
-      <Modal
+  const handleTrackPress = useCallback(
+    (track: Track) => {
+      playTrack(track, tracks, resolvedCollection.title);
+    },
+    [playTrack, resolvedCollection.title, tracks],
+  );
+
+  const renderTrackItem = useCallback(
+    ({ item, index }: { item: Track; index: number }) => (
+      <View style={styles.trackRowWrap}>
+        <View style={styles.trackRowFlex}>
+          <TrackRow
+            track={item}
+            index={index}
+            isCurrent={item.id === currentTrackId}
+            isPlaying={isPlaying && item.id === currentTrackId}
+            accentColor={playlistTheme?.readableAccent}
+            activeBorderColor={playlistTheme?.border}
+            onPressTrack={handleTrackPress}
+          />
+        </View>
+        {customMatch && !customMatch.spotifyPlaylistId && (
+          <Pressable
+            onPress={() => removeTrackFromPlaylist(customMatch.id, item.id)}
+            hitSlop={8}
+            style={styles.removeBtn}>
+            <SymbolView
+              name={{ ios: 'xmark', android: 'close', web: 'close' }}
+              size={15}
+              tintColor={CloudberryColors.textMuted}
+            />
+          </Pressable>
+        )}
+      </View>
+    ),
+    [
+      currentTrackId,
+      customMatch,
+      handleTrackPress,
+      isPlaying,
+      playlistTheme,
+      removeTrackFromPlaylist,
+    ],
+  );
+
+  return (
+    <Animated.View
+      style={[
+        styles.root,
+        playlistTheme ? { backgroundColor: playlistTheme.backdropGradient[1] } : null,
+        webEnterStyle,
+      ]}>
+      <BlueOmbreBackdrop
+        variant="detail"
+        customGradient={playlistTheme?.backdropGradient}
+      />
+
+      {/* Sticky Top Header */}
+      <View
+        style={[
+          styles.stickyHeader,
+          { paddingTop: Math.max(insets.top, 10) + 4 },
+        ]}>
+        <SpringPressable
+          onPress={() => router.back()}
+          hitSlop={10}
+          hoverScale={1.1}
+          style={[
+            styles.backBtn,
+            playlistTheme ? { borderColor: playlistTheme.border } : null,
+          ]}
+          accessibilityLabel="Go back">
+          <SymbolView
+            name={{ ios: 'chevron.left', android: 'arrow_back', web: 'arrow_back' }}
+            size={20}
+            tintColor={CloudberryColors.text}
+          />
+        </SpringPressable>
+
+        <Animated.Text style={[styles.stickyTitle, stickyTitleStyle]} numberOfLines={1}>
+          {resolvedCollection.title}
+        </Animated.Text>
+
+        <View style={styles.topRightPlaceholder} />
+      </View>
+
+      <AnimatedFlatList
+        data={tracks}
+        keyExtractor={(item: Track, idx: number) => `${item.id}-${idx}`}
+        renderItem={renderTrackItem}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={listEmpty}
+        onScroll={scrollHandler}
+        scrollEventThrottle={1}
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingBottom: bottomPadding }}
+        initialNumToRender={14}
+        maxToRenderPerBatch={10}
+        windowSize={5}
+        updateCellsBatchingPeriod={40}
+        removeClippedSubviews={Platform.OS !== 'web'}
+      />
+
+      <AnimatedDialogModal
         visible={deleteConfirmVisible}
-        animationType="fade"
-        transparent
-        statusBarTranslucent
-        navigationBarTranslucent
-        onRequestClose={() => setDeleteConfirmVisible(false)}>
-        <View style={styles.modalBackdrop}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setDeleteConfirmVisible(false)} />
+        onClose={() => setDeleteConfirmVisible(false)}>
+        {(requestClose) => (
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>Delete Playlist</Text>
             <Text style={styles.modalBody}>
               Are you sure you want to delete &ldquo;{customMatch?.title}&rdquo;?
             </Text>
             <View style={styles.modalBtns}>
-              <SpringPressable
-                onPress={() => setDeleteConfirmVisible(false)}
-                style={styles.cancelBtn}>
+              <SpringPressable onPress={requestClose} style={styles.cancelBtn}>
                 <Text style={styles.cancelText}>Cancel</Text>
               </SpringPressable>
               <SpringPressable onPress={confirmDeletePlaylist} style={styles.deleteBtn}>
@@ -436,9 +644,159 @@ export default function CollectionDetailScreen() {
               </SpringPressable>
             </View>
           </View>
-        </View>
-      </Modal>
-    </View>
+        )}
+      </AnimatedDialogModal>
+
+      <AnimatedDialogModal
+        visible={colorModalVisible}
+        onClose={() => setColorModalVisible(false)}>
+        {(requestClose) => (
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            style={styles.keyboardModalWrap}>
+            <View style={[styles.themeModalCard, { borderColor: draftTheme.border }]}>
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={styles.themeModalScroll}>
+                <View style={styles.themeModalHeader}>
+                  <Text style={styles.modalTitle}>Playlist Theme</Text>
+                  <Text style={styles.themeModalSub}>
+                    Only changes this playlist&apos;s colors
+                  </Text>
+                </View>
+
+                <LinearGradient
+                  colors={draftTheme.backdropGradient}
+                  locations={[0, 0.25, 0.55, 0.82, 1]}
+                  style={[styles.themePreviewCard, { borderColor: draftTheme.border }]}>
+                  {resolvedCollection.artwork ? (
+                    <Image
+                      source={{ uri: resolvedCollection.artwork }}
+                      style={styles.themePreviewThumb}
+                      contentFit="cover"
+                    />
+                  ) : (
+                    <LinearGradient
+                      colors={draftTheme.fallbackGradient}
+                      style={styles.themePreviewThumbFallback}>
+                      <SymbolView
+                        name={{ ios: 'music.note.list', android: 'queue_music', web: 'queue_music' }}
+                        size={20}
+                        tintColor={draftTheme.onAccent}
+                      />
+                    </LinearGradient>
+                  )}
+                  <View style={styles.themePreviewMeta}>
+                    <Text style={styles.themePreviewTitle} numberOfLines={1}>
+                      {resolvedCollection.title}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.themePreviewSub,
+                        { color: draftTheme.readableAccent },
+                      ]}
+                      numberOfLines={1}>
+                      Custom Playlist Theme
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.themePreviewPlay,
+                      {
+                        backgroundColor: draftTheme.accent,
+                        borderColor: draftTheme.border,
+                      },
+                    ]}>
+                    <SymbolView
+                      name={{ ios: 'play.fill', android: 'play_arrow', web: 'play_arrow' }}
+                      size={16}
+                      tintColor={draftTheme.onAccent}
+                    />
+                  </View>
+                </LinearGradient>
+
+                <ColorPickerPanel value={draftColor} onChange={setDraftColor} />
+
+                <View style={styles.themeModalFooter}>
+                  <SpringPressable onPress={handleResetColor} style={styles.resetBtn}>
+                    <Text style={styles.resetText}>Reset</Text>
+                  </SpringPressable>
+                  <View style={styles.modalBtns}>
+                    <SpringPressable onPress={requestClose} style={styles.cancelBtn}>
+                      <Text style={styles.cancelText}>Cancel</Text>
+                    </SpringPressable>
+                    <SpringPressable
+                      onPress={handleApplyColor}
+                      style={[styles.applyBtn, { backgroundColor: draftTheme.accent }]}>
+                      <Text style={[styles.applyText, { color: draftTheme.onAccent }]}>
+                        Apply
+                      </Text>
+                    </SpringPressable>
+                  </View>
+                </View>
+              </ScrollView>
+            </View>
+          </KeyboardAvoidingView>
+        )}
+      </AnimatedDialogModal>
+
+      <AnimatedDialogModal
+        visible={renameModalVisible}
+        onClose={() => setRenameModalVisible(false)}>
+        {(requestClose) => (
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            style={styles.keyboardModalWrap}>
+            <View
+              style={[
+                styles.modalCard,
+                playlistTheme ? { borderColor: playlistTheme.border } : null,
+              ]}>
+              <Text style={styles.modalTitle}>Rename Playlist</Text>
+              <TextInput
+                value={draftTitle}
+                onChangeText={setDraftTitle}
+                placeholder="Playlist name"
+                placeholderTextColor={CloudberryColors.textMuted}
+                maxLength={80}
+                autoFocus
+                returnKeyType="done"
+                onSubmitEditing={handleSaveRename}
+                style={[
+                  styles.renameInput,
+                  playlistTheme ? { borderColor: playlistTheme.border } : null,
+                ]}
+              />
+              <View style={styles.modalBtns}>
+                <SpringPressable onPress={requestClose} style={styles.cancelBtn}>
+                  <Text style={styles.cancelText}>Cancel</Text>
+                </SpringPressable>
+                <SpringPressable
+                  onPress={handleSaveRename}
+                  disabled={!draftTitle.trim()}
+                  style={[
+                    styles.applyBtn,
+                    {
+                      backgroundColor:
+                        playlistTheme?.accent ?? CloudberryColors.primaryBright,
+                    },
+                    !draftTitle.trim() && styles.disabled,
+                  ]}>
+                  <Text
+                    style={[
+                      styles.applyText,
+                      { color: playlistTheme?.onAccent ?? '#FFFFFF' },
+                    ]}>
+                    Save
+                  </Text>
+                </SpringPressable>
+              </View>
+            </View>
+          </KeyboardAvoidingView>
+        )}
+      </AnimatedDialogModal>
+    </Animated.View>
   );
 }
 
@@ -591,6 +949,7 @@ const styles = StyleSheet.create({
   trackRowWrap: {
     flexDirection: 'row',
     alignItems: 'center',
+    paddingHorizontal: Spacing.two,
   },
   trackRowFlex: {
     flex: 1,
@@ -602,6 +961,15 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.five,
     alignItems: 'center',
     gap: Spacing.two,
+  },
+  loadingSnoopy: {
+    width: 74,
+    height: 52,
+  },
+  emptySnoopy: {
+    width: 80,
+    height: 80,
+    marginBottom: 4,
   },
   loadingText: {
     color: CloudberryColors.textSecondary,
@@ -684,5 +1052,107 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontFamily: FontFamily.extrabold,
     fontSize: 14,
+  },
+  keyboardModalWrap: {
+    width: '100%',
+    maxWidth: 420,
+    maxHeight: '90%',
+    alignSelf: 'center',
+  },
+  themeModalCard: {
+    maxHeight: '90%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: Radius.lg,
+    borderWidth: 1,
+    borderColor: CloudberryColors.border,
+    padding: Spacing.four,
+  },
+  themeModalScroll: {
+    gap: Spacing.three,
+  },
+  themeModalHeader: {
+    gap: 2,
+  },
+  themeModalSub: {
+    color: CloudberryColors.textSecondary,
+    fontFamily: FontFamily.medium,
+    fontSize: 12.5,
+    textAlign: 'center',
+  },
+  themePreviewCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    padding: Spacing.two,
+  },
+  themePreviewThumb: {
+    width: 44,
+    height: 44,
+    borderRadius: Radius.sm,
+  },
+  themePreviewThumbFallback: {
+    width: 44,
+    height: 44,
+    borderRadius: Radius.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  themePreviewMeta: {
+    flex: 1,
+    gap: 2,
+  },
+  themePreviewTitle: {
+    fontFamily: FontFamily.extrabold,
+    fontSize: 14,
+    color: CloudberryColors.text,
+  },
+  themePreviewSub: {
+    fontFamily: FontFamily.semibold,
+    fontSize: 11.5,
+  },
+  themePreviewPlay: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  themeModalFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: Spacing.two,
+  },
+  resetBtn: {
+    paddingHorizontal: Spacing.two,
+    paddingVertical: 10,
+  },
+  resetText: {
+    color: CloudberryColors.primaryBright,
+    fontFamily: FontFamily.bold,
+    fontSize: 13.5,
+  },
+  applyBtn: {
+    paddingHorizontal: Spacing.four,
+    paddingVertical: 10,
+    borderRadius: Radius.pill,
+  },
+  applyText: {
+    fontFamily: FontFamily.extrabold,
+    fontSize: 14,
+  },
+  renameInput: {
+    height: 46,
+    backgroundColor: CloudberryColors.surfaceHighlight,
+    borderColor: CloudberryColors.border,
+    borderWidth: 1,
+    borderRadius: Radius.md,
+    paddingHorizontal: Spacing.three,
+    color: CloudberryColors.text,
+    fontFamily: FontFamily.semibold,
+    fontSize: 15,
   },
 });

@@ -1,42 +1,232 @@
 import { Image } from 'expo-image';
 import { SymbolView } from 'expo-symbols';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { memo, useCallback, useMemo } from 'react';
+import {
+  FlatList,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AnimatedBottomSheet } from '@/components/AnimatedSheetModal';
 import { EqualizerBars } from '@/components/EqualizerBars';
 import { SpringPressable } from '@/components/SpringPressable';
 import { CloudberryColors, FontFamily, Radius, Spacing } from '@/constants/theme';
-import { usePlayer } from '@/context/PlayerContext';
+import { usePlayerActions, usePlayerState, usePlayerUI } from '@/context/PlayerContext';
+import type { Track } from '@/types/music';
 
-export function QueueModal() {
-  const {
-    isQueueOpen,
-    closeQueue,
-    queue,
-    currentIndex,
-    currentTrack,
-    isPlaying,
-    playTrack,
-    removeFromQueue,
-    moveQueueItem,
-    clearUpcomingQueue,
-  } = usePlayer();
+const SNOOPY_SLEEP = require('@/assets/images/snoopy-sleep.png');
+
+const QueueRow = memo(function QueueRow({
+  track,
+  realIndex,
+  isFirst,
+  isLast,
+  onSelect,
+  onMoveUp,
+  onMoveDown,
+  onRemove,
+}: {
+  track: Track;
+  realIndex: number;
+  isFirst: boolean;
+  isLast: boolean;
+  onSelect: (track: Track) => void;
+  onMoveUp: (realIndex: number) => void;
+  onMoveDown: (realIndex: number) => void;
+  onRemove: (realIndex: number) => void;
+}) {
+  return (
+    <Pressable
+      onPress={() => onSelect(track)}
+      style={({ pressed }) => [
+        styles.queueRow,
+        pressed && styles.queueRowPressed,
+        Platform.OS === 'web' && styles.webCursor,
+      ]}>
+      {track.artwork ? (
+        <Image
+          source={{ uri: track.artwork }}
+          style={styles.thumb}
+          contentFit="cover"
+          cachePolicy="memory-disk"
+          recyclingKey={track.id}
+          transition={0}
+        />
+      ) : (
+        <View style={[styles.thumbFallback, { backgroundColor: track.accentColor }]}>
+          <SymbolView
+            name={{ ios: 'music.note', android: 'music_note', web: 'music_note' }}
+            size={16}
+            tintColor="#FFFFFF"
+          />
+        </View>
+      )}
+
+      <View style={styles.meta}>
+        <Text style={styles.trackTitle} numberOfLines={1}>
+          {track.title}
+        </Text>
+        <Text style={styles.artist} numberOfLines={1}>
+          {track.artist}
+        </Text>
+      </View>
+
+      <View style={styles.rowBtns}>
+        <Pressable
+          onPress={() => onMoveUp(realIndex)}
+          disabled={isFirst}
+          hitSlop={6}
+          style={isFirst && styles.disabled}>
+          <SymbolView
+            name={{ ios: 'arrow.up', android: 'arrow_upward', web: 'arrow_upward' }}
+            size={16}
+            tintColor={CloudberryColors.textSecondary}
+          />
+        </Pressable>
+        <Pressable
+          onPress={() => onMoveDown(realIndex)}
+          disabled={isLast}
+          hitSlop={6}
+          style={isLast && styles.disabled}>
+          <SymbolView
+            name={{
+              ios: 'arrow.down',
+              android: 'arrow_downward',
+              web: 'arrow_downward',
+            }}
+            size={16}
+            tintColor={CloudberryColors.textSecondary}
+          />
+        </Pressable>
+        <Pressable onPress={() => onRemove(realIndex)} hitSlop={6}>
+          <SymbolView
+            name={{ ios: 'trash', android: 'delete', web: 'delete' }}
+            size={16}
+            tintColor={CloudberryColors.danger}
+          />
+        </Pressable>
+      </View>
+    </Pressable>
+  );
+});
+
+function QueueModalContent() {
+  const { queue, currentIndex, currentTrack, isPlaying } = usePlayerState();
+  const { closeQueue, playTrack, removeFromQueue, moveQueueItem, clearUpcomingQueue } =
+    usePlayerActions();
   const insets = useSafeAreaInsets();
 
-  if (!isQueueOpen) return null;
+  const upcoming = useMemo(() => queue.slice(currentIndex + 1), [currentIndex, queue]);
 
-  const upcoming = queue.slice(currentIndex + 1);
+  const handleSelectTrack = useCallback(
+    (track: Track) => {
+      playTrack(track, queue);
+    },
+    [playTrack, queue],
+  );
+
+  const handleMoveUp = useCallback(
+    (realIndex: number) => {
+      moveQueueItem(realIndex, realIndex - 1);
+    },
+    [moveQueueItem],
+  );
+
+  const handleMoveDown = useCallback(
+    (realIndex: number) => {
+      moveQueueItem(realIndex, realIndex + 1);
+    },
+    [moveQueueItem],
+  );
+
+  const listHeader = useMemo(
+    () => (
+      <View style={styles.headerSections}>
+        {currentTrack && (
+          <View style={styles.section}>
+            <Text style={styles.sectionLabel}>NOW PLAYING</Text>
+            <View style={styles.nowCard}>
+              {currentTrack.artwork ? (
+                <Image
+                  source={{ uri: currentTrack.artwork }}
+                  style={styles.thumb}
+                  contentFit="cover"
+                  cachePolicy="memory-disk"
+                />
+              ) : (
+                <View
+                  style={[
+                    styles.thumbFallback,
+                    { backgroundColor: currentTrack.accentColor },
+                  ]}>
+                  <SymbolView
+                    name={{ ios: 'music.note', android: 'music_note', web: 'music_note' }}
+                    size={18}
+                    tintColor="#FFFFFF"
+                  />
+                </View>
+              )}
+              <View style={styles.meta}>
+                <Text style={styles.nowTitle} numberOfLines={1}>
+                  {currentTrack.title}
+                </Text>
+                <Text style={styles.artist} numberOfLines={1}>
+                  {currentTrack.artist}
+                </Text>
+              </View>
+              <EqualizerBars isPlaying={isPlaying} size={16} />
+            </View>
+          </View>
+        )}
+
+        <Text style={styles.sectionLabel}>NEXT UP ({upcoming.length})</Text>
+      </View>
+    ),
+    [currentTrack, isPlaying, upcoming.length],
+  );
+
+  const listEmpty = useMemo(
+    () => (
+      <View style={styles.emptyWrap}>
+        <Image source={SNOOPY_SLEEP} style={styles.emptySnoopy} contentFit="contain" />
+        <Text style={styles.emptyText}>
+          No upcoming tracks in queue. Add songs from any playlist or search!
+        </Text>
+      </View>
+    ),
+    [],
+  );
+
+  const renderQueueItem = useCallback(
+    ({ item, index }: { item: Track; index: number }) => (
+      <QueueRow
+        track={item}
+        realIndex={currentIndex + 1 + index}
+        isFirst={index === 0}
+        isLast={index === upcoming.length - 1}
+        onSelect={handleSelectTrack}
+        onMoveUp={handleMoveUp}
+        onMoveDown={handleMoveDown}
+        onRemove={removeFromQueue}
+      />
+    ),
+    [
+      currentIndex,
+      handleMoveDown,
+      handleMoveUp,
+      handleSelectTrack,
+      removeFromQueue,
+      upcoming.length,
+    ],
+  );
 
   return (
-    <Modal
-      visible={isQueueOpen}
-      animationType="slide"
-      transparent
-      statusBarTranslucent
-      navigationBarTranslucent
-      onRequestClose={closeQueue}>
-      <View style={styles.backdrop}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={closeQueue} />
+    <AnimatedBottomSheet onClose={closeQueue} maxHeight="78%">
+      {(requestClose) => (
         <View
           style={[
             styles.sheet,
@@ -51,7 +241,7 @@ export function QueueModal() {
                   <Text style={styles.clearBtnText}>Clear</Text>
                 </SpringPressable>
               )}
-              <SpringPressable onPress={closeQueue} style={styles.closeBtn}>
+              <SpringPressable onPress={requestClose} style={styles.closeBtn}>
                 <SymbolView
                   name={{ ios: 'xmark', android: 'close', web: 'close' }}
                   size={18}
@@ -61,134 +251,30 @@ export function QueueModal() {
             </View>
           </View>
 
-          <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.list}>
-            {currentTrack && (
-              <View style={styles.section}>
-                <Text style={styles.sectionLabel}>NOW PLAYING</Text>
-                <View style={styles.nowCard}>
-                  {currentTrack.artwork ? (
-                    <Image
-                      source={{ uri: currentTrack.artwork }}
-                      style={styles.thumb}
-                      contentFit="cover"
-                    />
-                  ) : (
-                    <View
-                      style={[
-                        styles.thumbFallback,
-                        { backgroundColor: currentTrack.accentColor },
-                      ]}>
-                      <SymbolView
-                        name={{ ios: 'music.note', android: 'music_note', web: 'music_note' }}
-                        size={18}
-                        tintColor="#FFFFFF"
-                      />
-                    </View>
-                  )}
-                  <View style={styles.meta}>
-                    <Text style={styles.nowTitle} numberOfLines={1}>
-                      {currentTrack.title}
-                    </Text>
-                    <Text style={styles.artist} numberOfLines={1}>
-                      {currentTrack.artist}
-                    </Text>
-                  </View>
-                  <EqualizerBars isPlaying={isPlaying} size={16} />
-                </View>
-              </View>
-            )}
-
-            <View style={styles.section}>
-              <Text style={styles.sectionLabel}>NEXT UP ({upcoming.length})</Text>
-
-              {upcoming.length === 0 ? (
-                <Text style={styles.emptyText}>
-                  No upcoming tracks in queue. Add songs from any playlist or search!
-                </Text>
-              ) : (
-                upcoming.map((track, offset) => {
-                  const realIndex = currentIndex + 1 + offset;
-                  return (
-                    <SpringPressable
-                      key={`${track.id}-${realIndex}`}
-                      onPress={() => playTrack(track, queue)}
-                      hoverScale={1.01}
-                      hoverLift={-1}
-                      style={styles.queueRow}>
-                      {track.artwork ? (
-                        <Image
-                          source={{ uri: track.artwork }}
-                          style={styles.thumb}
-                          contentFit="cover"
-                        />
-                      ) : (
-                        <View
-                          style={[
-                            styles.thumbFallback,
-                            { backgroundColor: track.accentColor },
-                          ]}>
-                          <SymbolView
-                            name={{ ios: 'music.note', android: 'music_note', web: 'music_note' }}
-                            size={16}
-                            tintColor="#FFFFFF"
-                          />
-                        </View>
-                      )}
-
-                      <View style={styles.meta}>
-                        <Text style={styles.trackTitle} numberOfLines={1}>
-                          {track.title}
-                        </Text>
-                        <Text style={styles.artist} numberOfLines={1}>
-                          {track.artist}
-                        </Text>
-                      </View>
-
-                      <View style={styles.rowBtns}>
-                        <Pressable
-                          onPress={() => moveQueueItem(realIndex, realIndex - 1)}
-                          disabled={offset === 0}
-                          hitSlop={6}
-                          style={offset === 0 && styles.disabled}>
-                          <SymbolView
-                            name={{ ios: 'arrow.up', android: 'arrow_upward', web: 'arrow_upward' }}
-                            size={16}
-                            tintColor={CloudberryColors.textSecondary}
-                          />
-                        </Pressable>
-                        <Pressable
-                          onPress={() => moveQueueItem(realIndex, realIndex + 1)}
-                          disabled={offset === upcoming.length - 1}
-                          hitSlop={6}
-                          style={offset === upcoming.length - 1 && styles.disabled}>
-                          <SymbolView
-                            name={{
-                              ios: 'arrow.down',
-                              android: 'arrow_downward',
-                              web: 'arrow_downward',
-                            }}
-                            size={16}
-                            tintColor={CloudberryColors.textSecondary}
-                          />
-                        </Pressable>
-                        <Pressable onPress={() => removeFromQueue(realIndex)} hitSlop={6}>
-                          <SymbolView
-                            name={{ ios: 'trash', android: 'delete', web: 'delete' }}
-                            size={16}
-                            tintColor={CloudberryColors.danger}
-                          />
-                        </Pressable>
-                      </View>
-                    </SpringPressable>
-                  );
-                })
-              )}
-            </View>
-          </ScrollView>
+          <FlatList
+            data={upcoming}
+            keyExtractor={(item, idx) => `${item.id}-${idx}`}
+            renderItem={renderQueueItem}
+            ListHeaderComponent={listHeader}
+            ListEmptyComponent={listEmpty}
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={styles.list}
+            initialNumToRender={12}
+            maxToRenderPerBatch={10}
+            windowSize={5}
+            updateCellsBatchingPeriod={40}
+            removeClippedSubviews={Platform.OS !== 'web'}
+          />
         </View>
-      </View>
-    </Modal>
+      )}
+    </AnimatedBottomSheet>
   );
+}
+
+export function QueueModal() {
+  const { isQueueOpen } = usePlayerUI();
+  if (!isQueueOpen) return null;
+  return <QueueModalContent />;
 }
 
 const styles = StyleSheet.create({
@@ -256,8 +342,18 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   list: {
-    gap: Spacing.four,
+    gap: Spacing.two,
     paddingBottom: Spacing.four,
+  },
+  headerSections: {
+    gap: Spacing.three,
+    paddingBottom: Spacing.one,
+  },
+  webCursor: {
+    cursor: 'pointer' as never,
+  },
+  queueRowPressed: {
+    opacity: 0.78,
   },
   section: {
     gap: Spacing.two,
@@ -327,10 +423,19 @@ const styles = StyleSheet.create({
   disabled: {
     opacity: 0.25,
   },
+  emptyWrap: {
+    alignItems: 'center',
+    gap: Spacing.two,
+    paddingVertical: Spacing.three,
+  },
+  emptySnoopy: {
+    width: 78,
+    height: 42,
+  },
   emptyText: {
     fontFamily: FontFamily.regular,
     color: CloudberryColors.textSecondary,
     fontSize: 13.5,
-    paddingVertical: Spacing.two,
+    textAlign: 'center',
   },
 });

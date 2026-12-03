@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { memo, useEffect } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Animated, {
   cancelAnimation,
@@ -22,44 +22,49 @@ type EqualizerBarsProps = {
 function AnimatedBar({
   isPlaying,
   delayMs,
-  minHeight,
-  maxHeight,
+  minScale,
+  maxScale,
   durationMs,
   width,
+  height,
   color,
 }: {
   isPlaying: boolean;
   delayMs: number;
-  minHeight: number;
-  maxHeight: number;
+  minScale: number;
+  maxScale: number;
   durationMs: number;
   width: number;
+  height: number;
   color: string;
 }) {
-  const height = useSharedValue(minHeight);
+  const scaleY = useSharedValue(minScale);
 
   useEffect(() => {
     if (isPlaying) {
-      height.value = withDelay(
-        delayMs,
-        withRepeat(
-          withSequence(
-            withTiming(maxHeight, { duration: durationMs, easing: Easing.inOut(Easing.ease) }),
-            withTiming(minHeight, { duration: durationMs, easing: Easing.inOut(Easing.ease) }),
+      scaleY.set(
+        withDelay(
+          delayMs,
+          withRepeat(
+            withSequence(
+              withTiming(maxScale, { duration: durationMs, easing: Easing.inOut(Easing.ease) }),
+              withTiming(minScale, { duration: durationMs, easing: Easing.inOut(Easing.ease) }),
+            ),
+            -1,
+            true,
           ),
-          -1,
-          true,
         ),
       );
     } else {
-      cancelAnimation(height);
-      height.value = withTiming(minHeight, { duration: 180 });
+      cancelAnimation(scaleY);
+      scaleY.set(withTiming(minScale, { duration: 180 }));
     }
-    return () => cancelAnimation(height);
-  }, [delayMs, durationMs, height, isPlaying, maxHeight, minHeight]);
+    return () => cancelAnimation(scaleY);
+  }, [delayMs, durationMs, isPlaying, maxScale, minScale, scaleY]);
 
   const animatedStyle = useAnimatedStyle(() => ({
-    height: height.value,
+    transform: [{ scaleY: scaleY.value }],
+    transformOrigin: '50% 100%',
   }));
 
   return (
@@ -68,6 +73,7 @@ function AnimatedBar({
         styles.bar,
         {
           width,
+          height,
           backgroundColor: color,
         },
         animatedStyle,
@@ -76,7 +82,7 @@ function AnimatedBar({
   );
 }
 
-export function EqualizerBars({
+export const EqualizerBars = memo(function EqualizerBars({
   isPlaying,
   color = CloudberryColors.primaryBright,
   size = 14,
@@ -88,33 +94,36 @@ export function EqualizerBars({
       <AnimatedBar
         isPlaying={isPlaying}
         delayMs={0}
-        minHeight={size * 0.25}
-        maxHeight={size * 0.95}
+        minScale={0.25}
+        maxScale={0.95}
         durationMs={340}
         width={barWidth}
+        height={size}
         color={color}
       />
       <AnimatedBar
         isPlaying={isPlaying}
         delayMs={110}
-        minHeight={size * 0.35}
-        maxHeight={size}
+        minScale={0.35}
+        maxScale={1}
         durationMs={290}
         width={barWidth}
+        height={size}
         color={color}
       />
       <AnimatedBar
         isPlaying={isPlaying}
         delayMs={200}
-        minHeight={size * 0.2}
-        maxHeight={size * 0.85}
+        minScale={0.2}
+        maxScale={0.85}
         durationMs={380}
         width={barWidth}
+        height={size}
         color={color}
       />
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: {

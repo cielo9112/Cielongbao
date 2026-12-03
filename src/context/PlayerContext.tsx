@@ -2,7 +2,6 @@ import {
   setAudioModeAsync,
   useAudioPlayer,
   useAudioPlayerStatus,
-  type AudioSource,
 } from 'expo-audio';
 import * as Haptics from 'expo-haptics';
 import {
@@ -10,6 +9,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -17,20 +17,7 @@ import {
 import { Platform } from 'react-native';
 
 import { EQ_PRESETS, formatTime } from '@/constants/theme';
-import { useLibrary } from '@/context/LibraryContext';
-import { LOCAL_AUDIO_REGISTRY } from '@/data/localAudioRegistry';
-import {
-  clearSpotifyAuth,
-  ensureSpotifySdkReady,
-  getSpotifySdkState,
-  getStoredSpotifyAuth,
-  handleSpotifyCallbackIfPresent,
-  pauseSpotifySdk,
-  playSpotifyTrackUri,
-  resumeSpotifySdk,
-  seekSpotifySdk,
-  startSpotifyLogin,
-} from '@/services/spotifyPlayback';
+import { useLibraryActivity } from '@/context/LibraryContext';
 import type {
   AbLoopState,
   EqPresetId,
@@ -38,6 +25,7 @@ import type {
   RepeatMode,
   Track,
 } from '@/types/music';
+import { preloadTrackAudio, resolveTrackAudioSource } from '@/utils/audioPreload';
 
 type SleepTimerOption = number | 'endOfTrack' | null;
 
@@ -60,15 +48,14 @@ function pickNextRandomIndex(length: number, currentIdx: number): number {
   return candidate;
 }
 
-type PlayerContextValue = {
+export type PlayerStateValue = {
   currentTrack: Track | null;
+  currentTrackId: string | null;
   queue: Track[];
   currentIndex: number;
   sourceLabel: string;
   isPlaying: boolean;
   isBuffering: boolean;
-  currentTime: number;
-  duration: number;
   shuffle: boolean;
   repeatMode: RepeatMode;
   playbackRate: PlaybackSpeed;
@@ -77,14 +64,23 @@ type PlayerContextValue = {
   sleepAtEndOfTrack: boolean;
   eqPreset: EqPresetId;
   eqBands: [number, number, number, number, number];
+};
+
+export type PlayerProgressValue = {
+  currentTime: number;
+  duration: number;
+};
+
+export type PlayerUIValue = {
   toastMessage: string | null;
-  spotifyConnected: boolean;
-  spotifyClientId: string;
   isPlayerExpanded: boolean;
   isQueueOpen: boolean;
   isStudioOpen: boolean;
   trackMenuTrack: Track | null;
   addToPlaylistTrack: Track | null;
+};
+
+export type PlayerActionsValue = {
   playTrack: (track: Track, list?: Track[], sourceLabel?: string) => void;
   playShuffledList: (list: Track[], sourceLabel?: string) => void;
   togglePlayPause: () => void;
@@ -106,8 +102,6 @@ type PlayerContextValue = {
   setEqPreset: (presetId: EqPresetId) => void;
   setEqBand: (bandIndex: number, dbValue: number) => void;
   showToast: (message: string) => void;
-  connectSpotify: (clientId: string) => Promise<void>;
-  disconnectSpotify: () => Promise<void>;
   openPlayer: () => void;
   closePlayer: () => void;
   openQueue: () => void;
@@ -120,20 +114,26 @@ type PlayerContextValue = {
   closeAddToPlaylist: () => void;
 };
 
-const PlayerContext = createContext<PlayerContextValue | null>(null);
+export type PlayerContextValue = PlayerStateValue &
+  PlayerProgressValue &
+  PlayerUIValue &
+  PlayerActionsValue;
+
+const PlayerStateContext = createContext<PlayerStateValue | null>(null);
+const PlayerProgressContext = createContext<PlayerProgressValue | null>(null);
+const PlayerUIContext = createContext<PlayerUIValue | null>(null);
+const PlayerActionsContext = createContext<PlayerActionsValue | null>(null);
 
 const NOOP = () => {};
-const NOOP_ASYNC = async () => {};
 
-const SSR_FALLBACK_VALUE: PlayerContextValue = {
+const SSR_STATE: PlayerStateValue = {
   currentTrack: null,
+  currentTrackId: null,
   queue: [],
   currentIndex: -1,
   sourceLabel: 'Cloudberry',
   isPlaying: false,
   isBuffering: false,
-  currentTime: 0,
-  duration: 0,
   shuffle: false,
   repeatMode: 'off',
   playbackRate: 1,
@@ -142,14 +142,23 @@ const SSR_FALLBACK_VALUE: PlayerContextValue = {
   sleepAtEndOfTrack: false,
   eqPreset: 'flat',
   eqBands: [0, 0, 0, 0, 0],
+};
+
+const SSR_PROGRESS: PlayerProgressValue = {
+  currentTime: 0,
+  duration: 0,
+};
+
+const SSR_UI: PlayerUIValue = {
   toastMessage: null,
-  spotifyConnected: false,
-  spotifyClientId: '',
   isPlayerExpanded: false,
   isQueueOpen: false,
   isStudioOpen: false,
   trackMenuTrack: null,
   addToPlaylistTrack: null,
+};
+
+const SSR_ACTIONS: PlayerActionsValue = {
   playTrack: NOOP,
   playShuffledList: NOOP,
   togglePlayPause: NOOP,
@@ -171,8 +180,6 @@ const SSR_FALLBACK_VALUE: PlayerContextValue = {
   setEqPreset: NOOP,
   setEqBand: NOOP,
   showToast: NOOP,
-  connectSpotify: NOOP_ASYNC,
-  disconnectSpotify: NOOP_ASYNC,
   openPlayer: NOOP,
   closePlayer: NOOP,
   openQueue: NOOP,
@@ -186,10 +193,10 @@ const SSR_FALLBACK_VALUE: PlayerContextValue = {
 };
 
 function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
-  const { recordPlayedTrack, addListenedSeconds } = useLibrary();
+  const { recordPlayedTrack, addListenedSeconds } = useLibraryActivity();
 
   const player = useAudioPlayer(null, {
-    updateInterval: 250,
+    updateInterval: 500,
     keepAudioSessionActive: true,
   });
   const status = useAudioPlayerStatus(player);
@@ -208,14 +215,6 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
     0, 0, 0, 0, 0,
   ]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [spotifyConnected, setSpotifyConnected] = useState(false);
-  const [spotifyClientId, setSpotifyClientId] = useState('');
-  const [usingSpotifySdk, setUsingSpotifySdk] = useState(false);
-  const [sdkState, setSdkState] = useState({
-    playing: false,
-    currentTime: 0,
-    duration: 0,
-  });
 
   const [isPlayerExpanded, setIsPlayerExpanded] = useState(false);
   const [isQueueOpen, setIsQueueOpen] = useState(false);
@@ -228,16 +227,29 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
   const shuffleRef = useRef(false);
   const repeatModeRef = useRef<RepeatMode>('off');
   const playbackRateRef = useRef<PlaybackSpeed>(1);
+  const abLoopRef = useRef<AbLoopState>({ a: null, b: null });
   const sleepAtEndRef = useRef(false);
   const didFinishHandledRef = useRef(false);
   const lastLoopSeekAtRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const spotifyConnectedRef = useRef(false);
-  const usingSpotifySdkRef = useRef(false);
-  const sdkWasPlayingRef = useRef(false);
+  const nativePlayingRef = useRef(false);
+  const currentTimeRef = useRef(0);
+  const durationRef = useRef(0);
 
   const currentTrack =
     currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] : null;
+  const currentTrackId = currentTrack?.id ?? null;
+
+  const effectiveCurrentTime = status.currentTime;
+  const effectiveIsPlaying = status.playing;
+  const effectiveDuration =
+    status.duration > 0 ? status.duration : currentTrack?.durationSec ?? 0;
+
+  useEffect(() => {
+    currentTimeRef.current = effectiveCurrentTime;
+    durationRef.current = effectiveDuration;
+    nativePlayingRef.current = status.playing;
+  }, [effectiveCurrentTime, effectiveDuration, status.playing]);
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -280,14 +292,6 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
   }, [sleepAtEndOfTrack]);
 
   useEffect(() => {
-    spotifyConnectedRef.current = spotifyConnected;
-  }, [spotifyConnected]);
-
-  useEffect(() => {
-    usingSpotifySdkRef.current = usingSpotifySdk;
-  }, [usingSpotifySdk]);
-
-  useEffect(() => {
     async function init() {
       try {
         await setAudioModeAsync({
@@ -299,22 +303,9 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
       } catch {
         // Ignore on web
       }
-
-      const callbackAuth = await handleSpotifyCallbackIfPresent();
-      const storedAuth = callbackAuth ?? (await getStoredSpotifyAuth());
-      if (storedAuth) {
-        setSpotifyConnected(true);
-        setSpotifyClientId(storedAuth.clientId);
-        if (Platform.OS === 'web') {
-          ensureSpotifySdkReady().catch(() => {});
-        }
-        if (callbackAuth) {
-          showToast('Spotify Premium connected for full songs');
-        }
-      }
     }
     init();
-  }, [showToast]);
+  }, []);
 
   const loadAndPlayAt = useCallback(
     (nextQueue: Track[], index: number) => {
@@ -322,25 +313,20 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
       if (!target) return;
 
       didFinishHandledRef.current = false;
-      sdkWasPlayingRef.current = false;
+      abLoopRef.current = { a: null, b: null };
       setAbLoop({ a: null, b: null });
 
-      const bundledSource: AudioSource | undefined = target.localAudioKey
-        ? LOCAL_AUDIO_REGISTRY[target.localAudioKey]
-        : undefined;
-      const playableSource: AudioSource | null = bundledSource ?? (target.audioUrl || null);
+      const playableSource = resolveTrackAudioSource(target);
 
-      const playFallbackNative = () => {
-        setUsingSpotifySdk(false);
-        usingSpotifySdkRef.current = false;
-        pauseSpotifySdk().catch(() => {});
-        if (!playableSource) return;
+      if (playableSource) {
         try {
           player.replace(playableSource);
           if (playbackRateRef.current !== 1) {
             player.setPlaybackRate(playbackRateRef.current, 'high');
           }
-          player.play();
+          if (Platform.OS !== 'web' || !player.playing) {
+            player.play();
+          }
           if (Platform.OS !== 'web') {
             player.setActiveForLockScreen(
               true,
@@ -361,30 +347,15 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
         } catch {
           // Ignore transient native player errors
         }
-      };
+      }
 
-      if (
-        Platform.OS === 'web' &&
-        !bundledSource &&
-        spotifyConnectedRef.current &&
-        target.spotifyId &&
-        target.source !== 'local'
-      ) {
-        try {
-          player.pause();
-        } catch {
-          // Ignore
+      if (nextQueue.length > 1) {
+        const nextIdx = (index + 1) % nextQueue.length;
+        const prevIdx = index - 1 < 0 ? nextQueue.length - 1 : index - 1;
+        preloadTrackAudio(nextQueue[nextIdx]);
+        if (prevIdx !== nextIdx) {
+          preloadTrackAudio(nextQueue[prevIdx]);
         }
-        setUsingSpotifySdk(true);
-        usingSpotifySdkRef.current = true;
-        setSdkState({ playing: true, currentTime: 0, duration: target.durationSec });
-        playSpotifyTrackUri(target.spotifyId).then((ok) => {
-          if (!ok) {
-            playFallbackNative();
-          }
-        });
-      } else {
-        playFallbackNative();
       }
 
       recordPlayedTrack(target);
@@ -405,12 +376,13 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
 
       queueRef.current = nextQueue;
       currentIndexRef.current = nextIndex;
+      loadAndPlayAt(nextQueue, nextIndex);
+
       setQueue(nextQueue);
       setCurrentIndex(nextIndex);
       if (nextSourceLabel) {
         setSourceLabel(nextSourceLabel);
       }
-      loadAndPlayAt(nextQueue, nextIndex);
     },
     [loadAndPlayAt],
   );
@@ -423,41 +395,34 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
       }
       const shuffled = buildShuffledList(list);
       shuffleRef.current = true;
-      setShuffle(true);
       queueRef.current = shuffled;
       currentIndexRef.current = 0;
+      loadAndPlayAt(shuffled, 0);
+
+      setShuffle(true);
       setQueue(shuffled);
       setCurrentIndex(0);
       if (nextSourceLabel) {
         setSourceLabel(nextSourceLabel);
       }
-      loadAndPlayAt(shuffled, 0);
       showToast(`Shuffling ${shuffled.length} songs`);
     },
     [loadAndPlayAt, showToast],
   );
 
   const togglePlayPause = useCallback(() => {
-    if (!currentTrack) return;
+    const list = queueRef.current;
+    const idx = currentIndexRef.current;
+    if (idx < 0 || idx >= list.length) return;
     if (Platform.OS !== 'web') {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     }
-    if (usingSpotifySdkRef.current) {
-      if (sdkState.playing) {
-        pauseSpotifySdk().catch(() => {});
-        setSdkState((s) => ({ ...s, playing: false }));
-      } else {
-        resumeSpotifySdk().catch(() => {});
-        setSdkState((s) => ({ ...s, playing: true }));
-      }
-      return;
-    }
-    if (status.playing) {
+    if (nativePlayingRef.current) {
       player.pause();
     } else {
       player.play();
     }
-  }, [currentTrack, player, sdkState.playing, status.playing]);
+  }, [player]);
 
   const playNext = useCallback(
     (manual = true) => {
@@ -466,13 +431,8 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
       if (list.length === 0 || idx < 0) return;
 
       if (!manual && repeatModeRef.current === 'one') {
-        if (usingSpotifySdkRef.current) {
-          seekSpotifySdk(0).catch(() => {});
-          resumeSpotifySdk().catch(() => {});
-        } else {
-          player.seekTo(0).catch(() => {});
-          player.play();
-        }
+        player.seekTo(0).catch(() => {});
+        player.play();
         return;
       }
 
@@ -483,11 +443,7 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
         if (repeatModeRef.current === 'all' || manual) {
           nextIdx = 0;
         } else {
-          if (usingSpotifySdkRef.current) {
-            pauseSpotifySdk().catch(() => {});
-          } else {
-            player.pause();
-          }
+          player.pause();
           return;
         }
       }
@@ -504,13 +460,8 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
     const idx = currentIndexRef.current;
     if (list.length === 0 || idx < 0) return;
 
-    const curTime = usingSpotifySdkRef.current ? sdkState.currentTime : status.currentTime;
-    if (curTime > 3) {
-      if (usingSpotifySdkRef.current) {
-        seekSpotifySdk(0).catch(() => {});
-      } else {
-        player.seekTo(0).catch(() => {});
-      }
+    if (currentTimeRef.current > 3) {
+      player.seekTo(0).catch(() => {});
       return;
     }
 
@@ -518,24 +469,15 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
     currentIndexRef.current = prevIdx;
     setCurrentIndex(prevIdx);
     loadAndPlayAt(list, prevIdx);
-  }, [loadAndPlayAt, player, sdkState.currentTime, status.currentTime]);
+  }, [loadAndPlayAt, player]);
 
   const seekTo = useCallback(
     (seconds: number) => {
-      const maxDuration = usingSpotifySdkRef.current
-        ? sdkState.duration || currentTrack?.durationSec || 0
-        : status.duration > 0
-          ? status.duration
-          : currentTrack?.durationSec || 0;
+      const maxDuration = durationRef.current;
       const clamped = Math.max(0, maxDuration > 0 ? Math.min(seconds, maxDuration) : seconds);
-      if (usingSpotifySdkRef.current) {
-        seekSpotifySdk(clamped).catch(() => {});
-        setSdkState((s) => ({ ...s, currentTime: clamped }));
-      } else {
-        player.seekTo(clamped).catch(() => {});
-      }
+      player.seekTo(clamped).catch(() => {});
     },
-    [currentTrack?.durationSec, player, sdkState.duration, status.duration],
+    [player],
   );
 
   const toggleShuffle = useCallback(() => {
@@ -568,53 +510,69 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
 
   const playNextInQueue = useCallback(
     (track: Track) => {
+      if (currentIndexRef.current < 0 || queueRef.current.length === 0) {
+        const single = [track];
+        queueRef.current = single;
+        currentIndexRef.current = 0;
+        setQueue(single);
+        setCurrentIndex(0);
+        loadAndPlayAt(single, 0);
+        return;
+      }
+
       setQueue((prev) => {
         if (prev.length === 0 || currentIndexRef.current < 0) {
           return [track];
         }
         const copy = [...prev];
         copy.splice(currentIndexRef.current + 1, 0, track);
+        queueRef.current = copy;
         return copy;
       });
-      if (currentIndexRef.current < 0) {
-        setCurrentIndex(0);
-        loadAndPlayAt([track], 0);
-      } else {
-        showToast(`Playing "${track.title}" next`);
-      }
+      showToast(`Playing "${track.title}" next`);
     },
     [loadAndPlayAt, showToast],
   );
 
   const addToQueue = useCallback(
     (track: Track) => {
+      if (currentIndexRef.current < 0 || queueRef.current.length === 0) {
+        const single = [track];
+        queueRef.current = single;
+        currentIndexRef.current = 0;
+        setQueue(single);
+        setCurrentIndex(0);
+        loadAndPlayAt(single, 0);
+        return;
+      }
+
       setQueue((prev) => {
         if (prev.length === 0 || currentIndexRef.current < 0) {
           return [track];
         }
-        return [...prev, track];
+        const copy = [...prev, track];
+        queueRef.current = copy;
+        return copy;
       });
-      if (currentIndexRef.current < 0) {
-        setCurrentIndex(0);
-        loadAndPlayAt([track], 0);
-      } else {
-        showToast(`Added "${track.title}" to queue`);
-      }
+      showToast(`Added "${track.title}" to queue`);
     },
     [loadAndPlayAt, showToast],
   );
 
   const removeFromQueue = useCallback((index: number) => {
-    setQueue((prev) => {
-      if (index < 0 || index >= prev.length || index === currentIndexRef.current) {
-        return prev;
-      }
-      const next = prev.filter((_, i) => i !== index);
-      if (index < currentIndexRef.current) {
-        setCurrentIndex((c) => Math.max(0, c - 1));
-      }
-      return next;
-    });
+    const prev = queueRef.current;
+    const curIdx = currentIndexRef.current;
+    if (index < 0 || index >= prev.length || index === curIdx) {
+      return;
+    }
+    const next = prev.filter((_, i) => i !== index);
+    const nextIdx = index < curIdx ? Math.max(0, curIdx - 1) : curIdx;
+    queueRef.current = next;
+    currentIndexRef.current = nextIdx;
+    setQueue(next);
+    if (nextIdx !== curIdx) {
+      setCurrentIndex(nextIdx);
+    }
   }, []);
 
   const moveQueueItem = useCallback((fromIndex: number, toIndex: number) => {
@@ -659,37 +617,32 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
     [player, showToast],
   );
 
-  const effectiveCurrentTime = usingSpotifySdk ? sdkState.currentTime : status.currentTime;
-  const effectiveIsPlaying = usingSpotifySdk ? sdkState.playing : status.playing;
-  const effectiveDuration = usingSpotifySdk
-    ? sdkState.duration > 0
-      ? sdkState.duration
-      : currentTrack?.durationSec ?? 0
-    : status.duration > 0
-      ? status.duration
-      : currentTrack?.durationSec ?? 0;
-
   const setLoopPointA = useCallback(() => {
-    const point = Math.max(0, effectiveCurrentTime);
-    setAbLoop((prev) => ({
+    const point = Math.max(0, currentTimeRef.current);
+    const prev = abLoopRef.current;
+    const next: AbLoopState = {
       a: point,
       b: prev.b !== null && prev.b > point + 0.5 ? prev.b : null,
-    }));
+    };
+    abLoopRef.current = next;
+    setAbLoop(next);
     showToast(`Loop Point A set (${formatTime(point)})`);
-  }, [effectiveCurrentTime, showToast]);
+  }, [showToast]);
 
   const setLoopPointB = useCallback(() => {
-    const point = Math.max(0, effectiveCurrentTime);
-    setAbLoop((prev) => {
-      const start = prev.a ?? 0;
-      if (point <= start + 0.5) return prev;
-      showToast(`Looping ${formatTime(start)} – ${formatTime(point)}`);
-      return { a: start, b: point };
-    });
-  }, [effectiveCurrentTime, showToast]);
+    const point = Math.max(0, currentTimeRef.current);
+    const start = abLoopRef.current.a ?? 0;
+    if (point <= start + 0.5) return;
+    const next: AbLoopState = { a: start, b: point };
+    abLoopRef.current = next;
+    setAbLoop(next);
+    showToast(`Looping ${formatTime(start)} – ${formatTime(point)}`);
+  }, [showToast]);
 
   const clearAbLoop = useCallback(() => {
-    setAbLoop({ a: null, b: null });
+    const next: AbLoopState = { a: null, b: null };
+    abLoopRef.current = next;
+    setAbLoop(next);
     showToast('A-B Loop cleared');
   }, [showToast]);
 
@@ -733,20 +686,19 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const connectSpotify = useCallback(async (clientId: string) => {
-    await startSpotifyLogin(clientId);
-  }, []);
-
-  const disconnectSpotify = useCallback(async () => {
-    await clearSpotifyAuth();
-    setSpotifyConnected(false);
-    setUsingSpotifySdk(false);
-    showToast('Disconnected Spotify Premium');
-  }, [showToast]);
+  const openPlayer = useCallback(() => setIsPlayerExpanded(true), []);
+  const closePlayer = useCallback(() => setIsPlayerExpanded(false), []);
+  const openQueue = useCallback(() => setIsQueueOpen(true), []);
+  const closeQueue = useCallback(() => setIsQueueOpen(false), []);
+  const openStudio = useCallback(() => setIsStudioOpen(true), []);
+  const closeStudio = useCallback(() => setIsStudioOpen(false), []);
+  const openTrackMenu = useCallback((track: Track) => setTrackMenuTrack(track), []);
+  const closeTrackMenu = useCallback(() => setTrackMenuTrack(null), []);
+  const openAddToPlaylist = useCallback((track: Track) => setAddToPlaylistTrack(track), []);
+  const closeAddToPlaylist = useCallback(() => setAddToPlaylistTrack(null), []);
 
   // Native audio track completion
   useEffect(() => {
-    if (usingSpotifySdk) return;
     if (!status.didJustFinish) {
       didFinishHandledRef.current = false;
       return;
@@ -760,36 +712,7 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
       return;
     }
     playNext(false);
-  }, [playNext, player, status.didJustFinish, usingSpotifySdk]);
-
-  // Poll Spotify Web Playback SDK state when active
-  useEffect(() => {
-    if (!usingSpotifySdk) return;
-    const poller = setInterval(async () => {
-      const st = await getSpotifySdkState();
-      if (!st) return;
-      setSdkState({
-        playing: st.playing,
-        currentTime: st.currentTime,
-        duration: st.duration,
-      });
-      if (st.playing) {
-        sdkWasPlayingRef.current = true;
-      } else if (
-        sdkWasPlayingRef.current &&
-        st.duration > 0 &&
-        st.currentTime === 0
-      ) {
-        sdkWasPlayingRef.current = false;
-        if (sleepAtEndRef.current) {
-          setSleepAtEndOfTrack(false);
-        } else {
-          playNext(false);
-        }
-      }
-    }, 350);
-    return () => clearInterval(poller);
-  }, [playNext, usingSpotifySdk]);
+  }, [playNext, player, status.didJustFinish]);
 
   // A-B chorus loop enforcement
   useEffect(() => {
@@ -808,87 +731,166 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
     }
   }, [abLoop.a, abLoop.b, effectiveCurrentTime, effectiveIsPlaying, seekTo]);
 
-  // Sleep timer countdown & listening time tracker
+  // Sleep timer countdown & listening time tracker (runs only when actively needed)
   useEffect(() => {
+    if (!effectiveIsPlaying && sleepTimerEndsAt === null) return;
     const timer = setInterval(() => {
       if (effectiveIsPlaying) {
         addListenedSeconds(1);
       }
       if (sleepTimerEndsAt !== null && Date.now() >= sleepTimerEndsAt) {
-        if (usingSpotifySdkRef.current) {
-          pauseSpotifySdk().catch(() => {});
-        } else {
-          player.pause();
-        }
+        player.pause();
         setSleepTimerEndsAt(null);
       }
     }, 1000);
     return () => clearInterval(timer);
   }, [addListenedSeconds, effectiveIsPlaying, player, sleepTimerEndsAt]);
 
+  const actionsValue = useMemo<PlayerActionsValue>(
+    () => ({
+      playTrack,
+      playShuffledList,
+      togglePlayPause,
+      playNext,
+      playPrevious,
+      seekTo,
+      toggleShuffle,
+      cycleRepeatMode,
+      playNextInQueue,
+      addToQueue,
+      removeFromQueue,
+      moveQueueItem,
+      clearUpcomingQueue,
+      setPlaybackRate,
+      setLoopPointA,
+      setLoopPointB,
+      clearAbLoop,
+      setSleepTimer,
+      setEqPreset,
+      setEqBand,
+      showToast,
+      openPlayer,
+      closePlayer,
+      openQueue,
+      closeQueue,
+      openStudio,
+      closeStudio,
+      openTrackMenu,
+      closeTrackMenu,
+      openAddToPlaylist,
+      closeAddToPlaylist,
+    }),
+    [
+      addToQueue,
+      clearAbLoop,
+      clearUpcomingQueue,
+      closeAddToPlaylist,
+      closePlayer,
+      closeQueue,
+      closeStudio,
+      closeTrackMenu,
+      cycleRepeatMode,
+      moveQueueItem,
+      openAddToPlaylist,
+      openPlayer,
+      openQueue,
+      openStudio,
+      openTrackMenu,
+      playNext,
+      playNextInQueue,
+      playPrevious,
+      playShuffledList,
+      playTrack,
+      removeFromQueue,
+      seekTo,
+      setEqBand,
+      setEqPreset,
+      setLoopPointA,
+      setLoopPointB,
+      setPlaybackRate,
+      setSleepTimer,
+      showToast,
+      togglePlayPause,
+      toggleShuffle,
+    ],
+  );
+
+  const bufferingNow = status.isBuffering;
+
+  const stateValue = useMemo<PlayerStateValue>(
+    () => ({
+      currentTrack,
+      currentTrackId,
+      queue,
+      currentIndex,
+      sourceLabel,
+      isPlaying: effectiveIsPlaying,
+      isBuffering: bufferingNow,
+      shuffle,
+      repeatMode,
+      playbackRate,
+      abLoop,
+      sleepTimerEndsAt,
+      sleepAtEndOfTrack,
+      eqPreset,
+      eqBands,
+    }),
+    [
+      abLoop,
+      bufferingNow,
+      currentIndex,
+      currentTrack,
+      currentTrackId,
+      effectiveIsPlaying,
+      eqBands,
+      eqPreset,
+      playbackRate,
+      queue,
+      repeatMode,
+      shuffle,
+      sleepAtEndOfTrack,
+      sleepTimerEndsAt,
+      sourceLabel,
+    ],
+  );
+
+  const progressValue = useMemo<PlayerProgressValue>(
+    () => ({
+      currentTime: effectiveCurrentTime,
+      duration: effectiveDuration,
+    }),
+    [effectiveCurrentTime, effectiveDuration],
+  );
+
+  const uiValue = useMemo<PlayerUIValue>(
+    () => ({
+      toastMessage,
+      isPlayerExpanded,
+      isQueueOpen,
+      isStudioOpen,
+      trackMenuTrack,
+      addToPlaylistTrack,
+    }),
+    [
+      addToPlaylistTrack,
+      isPlayerExpanded,
+      isQueueOpen,
+      isStudioOpen,
+      toastMessage,
+      trackMenuTrack,
+    ],
+  );
+
   return (
-    <PlayerContext.Provider
-      value={{
-        currentTrack,
-        queue,
-        currentIndex,
-        sourceLabel,
-        isPlaying: effectiveIsPlaying,
-        isBuffering: usingSpotifySdk ? false : status.isBuffering,
-        currentTime: effectiveCurrentTime,
-        duration: effectiveDuration,
-        shuffle,
-        repeatMode,
-        playbackRate,
-        abLoop,
-        sleepTimerEndsAt,
-        sleepAtEndOfTrack,
-        eqPreset,
-        eqBands,
-        toastMessage,
-        spotifyConnected,
-        spotifyClientId,
-        isPlayerExpanded,
-        isQueueOpen,
-        isStudioOpen,
-        trackMenuTrack,
-        addToPlaylistTrack,
-        playTrack,
-        playShuffledList,
-        togglePlayPause,
-        playNext,
-        playPrevious,
-        seekTo,
-        toggleShuffle,
-        cycleRepeatMode,
-        playNextInQueue,
-        addToQueue,
-        removeFromQueue,
-        moveQueueItem,
-        clearUpcomingQueue,
-        setPlaybackRate,
-        setLoopPointA,
-        setLoopPointB,
-        clearAbLoop,
-        setSleepTimer,
-        setEqPreset,
-        setEqBand,
-        showToast,
-        connectSpotify,
-        disconnectSpotify,
-        openPlayer: () => setIsPlayerExpanded(true),
-        closePlayer: () => setIsPlayerExpanded(false),
-        openQueue: () => setIsQueueOpen(true),
-        closeQueue: () => setIsQueueOpen(false),
-        openStudio: () => setIsStudioOpen(true),
-        closeStudio: () => setIsStudioOpen(false),
-        openTrackMenu: (track) => setTrackMenuTrack(track),
-        closeTrackMenu: () => setTrackMenuTrack(null),
-        openAddToPlaylist: (track) => setAddToPlaylistTrack(track),
-        closeAddToPlaylist: () => setAddToPlaylistTrack(null),
-      }}>
-      {children}
-    </PlayerContext.Provider>
+    <PlayerActionsContext.Provider value={actionsValue}>
+      <PlayerStateContext.Provider value={stateValue}>
+        <PlayerUIContext.Provider value={uiValue}>
+          <PlayerProgressContext.Provider value={progressValue}>
+            {children}
+          </PlayerProgressContext.Provider>
+        </PlayerUIContext.Provider>
+      </PlayerStateContext.Provider>
+    </PlayerActionsContext.Provider>
   );
 }
 
@@ -899,19 +901,60 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   if (!canUseAudio) {
     return (
-      <PlayerContext.Provider value={SSR_FALLBACK_VALUE}>
-        {children}
-      </PlayerContext.Provider>
+      <PlayerActionsContext.Provider value={SSR_ACTIONS}>
+        <PlayerStateContext.Provider value={SSR_STATE}>
+          <PlayerUIContext.Provider value={SSR_UI}>
+            <PlayerProgressContext.Provider value={SSR_PROGRESS}>
+              {children}
+            </PlayerProgressContext.Provider>
+          </PlayerUIContext.Provider>
+        </PlayerStateContext.Provider>
+      </PlayerActionsContext.Provider>
     );
   }
 
   return <AudioEnabledPlayerProvider>{children}</AudioEnabledPlayerProvider>;
 }
 
-export function usePlayer(): PlayerContextValue {
-  const ctx = useContext(PlayerContext);
+export function usePlayerActions(): PlayerActionsValue {
+  const ctx = useContext(PlayerActionsContext);
   if (!ctx) {
-    throw new Error('usePlayer must be used within a PlayerProvider');
+    throw new Error('usePlayerActions must be used within a PlayerProvider');
   }
   return ctx;
+}
+
+export function usePlayerState(): PlayerStateValue {
+  const ctx = useContext(PlayerStateContext);
+  if (!ctx) {
+    throw new Error('usePlayerState must be used within a PlayerProvider');
+  }
+  return ctx;
+}
+
+export function usePlayerProgress(): PlayerProgressValue {
+  const ctx = useContext(PlayerProgressContext);
+  if (!ctx) {
+    throw new Error('usePlayerProgress must be used within a PlayerProvider');
+  }
+  return ctx;
+}
+
+export function usePlayerUI(): PlayerUIValue {
+  const ctx = useContext(PlayerUIContext);
+  if (!ctx) {
+    throw new Error('usePlayerUI must be used within a PlayerProvider');
+  }
+  return ctx;
+}
+
+export function usePlayer(): PlayerContextValue {
+  const actions = usePlayerActions();
+  const state = usePlayerState();
+  const ui = usePlayerUI();
+  const progress = usePlayerProgress();
+  return useMemo(
+    () => ({ ...state, ...progress, ...ui, ...actions }),
+    [actions, progress, state, ui],
+  );
 }

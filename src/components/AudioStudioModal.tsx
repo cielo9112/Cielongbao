@@ -1,18 +1,20 @@
 import { SymbolView } from 'expo-symbols';
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import {
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AnimatedBottomSheet } from '@/components/AnimatedSheetModal';
 import { SpringPressable } from '@/components/SpringPressable';
 import {
   CloudberryColors,
@@ -23,41 +25,55 @@ import {
   Radius,
   Spacing,
 } from '@/constants/theme';
-import { usePlayer } from '@/context/PlayerContext';
+import { usePlayerActions, usePlayerState, usePlayerUI } from '@/context/PlayerContext';
 import type { PlaybackSpeed } from '@/types/music';
 
 const SPEED_OPTIONS: PlaybackSpeed[] = [0.75, 0.85, 1, 1.15, 1.25, 1.5];
 const SLEEP_MINUTES = [5, 15, 30, 60];
 
-export function AudioStudioModal() {
+const AnimatedEqMeter = memo(function AnimatedEqMeter({ fillRatio }: { fillRatio: number }) {
+  const ratio = useSharedValue(fillRatio);
+
+  useEffect(() => {
+    ratio.set(withSpring(fillRatio, { damping: 16, stiffness: 260 }));
+  }, [fillRatio, ratio]);
+
+  const fillStyle = useAnimatedStyle(() => ({
+    transform: [{ scaleY: Math.max(0.06, Math.min(1, ratio.value)) }],
+    transformOrigin: '50% 100%',
+  }));
+
+  return (
+    <View style={styles.bandMeterTrack}>
+      <Animated.View style={[styles.bandMeterFill, fillStyle]} />
+    </View>
+  );
+});
+
+function AudioStudioModalContent() {
   const {
-    isStudioOpen,
-    closeStudio,
     playbackRate,
-    setPlaybackRate,
     abLoop,
+    sleepTimerEndsAt,
+    sleepAtEndOfTrack,
+    eqPreset,
+    eqBands,
+  } = usePlayerState();
+  const {
+    closeStudio,
+    setPlaybackRate,
     setLoopPointA,
     setLoopPointB,
     clearAbLoop,
-    sleepTimerEndsAt,
-    sleepAtEndOfTrack,
     setSleepTimer,
-    eqPreset,
-    eqBands,
     setEqPreset,
     setEqBand,
-    spotifyConnected,
-    spotifyClientId,
-    connectSpotify,
-    disconnectSpotify,
-  } = usePlayer();
+  } = usePlayerActions();
   const insets = useSafeAreaInsets();
   const [remainingSeconds, setRemainingSeconds] = useState(0);
-  const [showSpotifySetup, setShowSpotifySetup] = useState(false);
-  const [clientIdInput, setClientIdInput] = useState(spotifyClientId);
 
   useEffect(() => {
-    if (!isStudioOpen || sleepTimerEndsAt === null) return;
+    if (sleepTimerEndsAt === null) return;
     const tick = () => {
       setRemainingSeconds(Math.max(0, Math.ceil((sleepTimerEndsAt - Date.now()) / 1000)));
     };
@@ -67,28 +83,16 @@ export function AudioStudioModal() {
       clearTimeout(initTimer);
       clearInterval(timer);
     };
-  }, [isStudioOpen, sleepTimerEndsAt]);
-
-  if (!isStudioOpen) return null;
+  }, [sleepTimerEndsAt]);
 
   return (
-    <Modal
-      visible={isStudioOpen}
-      animationType="slide"
-      transparent
-      statusBarTranslucent
-      navigationBarTranslucent
-      onRequestClose={closeStudio}>
-      <View style={styles.backdrop}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={closeStudio} />
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={styles.keyboardSheetWrap}>
-          <View
-            style={[
-              styles.sheet,
-              { paddingBottom: Math.max(insets.bottom, 16) + 12 },
-            ]}>
+    <AnimatedBottomSheet onClose={closeStudio} maxHeight="85%">
+      {(requestClose) => (
+        <View
+          style={[
+            styles.sheet,
+            { paddingBottom: Math.max(insets.bottom, 16) + 12 },
+          ]}>
           <View style={styles.handle} />
           <View style={styles.header}>
             <View style={styles.titleRow}>
@@ -99,7 +103,7 @@ export function AudioStudioModal() {
               />
               <Text style={styles.title}>Audio Studio</Text>
             </View>
-            <SpringPressable onPress={closeStudio} style={styles.closeBtn}>
+            <SpringPressable onPress={requestClose} style={styles.closeBtn}>
               <SymbolView
                 name={{ ios: 'xmark', android: 'close', web: 'close' }}
                 size={18}
@@ -229,7 +233,7 @@ export function AudioStudioModal() {
 
               <View style={styles.bandsRow}>
                 {eqBands.map((db, idx) => {
-                  const fillPct = ((db + 8) / 16) * 100;
+                  const fillRatio = (db + 8) / 16;
                   return (
                     <View key={EQ_BAND_LABELS[idx]} style={styles.bandCol}>
                       <SpringPressable
@@ -237,14 +241,7 @@ export function AudioStudioModal() {
                         style={styles.bandStepBtn}>
                         <Text style={styles.bandStepText}>+</Text>
                       </SpringPressable>
-                      <View style={styles.bandMeterTrack}>
-                        <View
-                          style={[
-                            styles.bandMeterFill,
-                            { height: `${Math.round(fillPct)}%` },
-                          ]}
-                        />
-                      </View>
+                      <AnimatedEqMeter fillRatio={fillRatio} />
                       <SpringPressable
                         onPress={() => setEqBand(idx, db - 2)}
                         style={styles.bandStepBtn}>
@@ -263,74 +260,24 @@ export function AudioStudioModal() {
                 EQ curve drives Cloudberry&apos;s live visualizer & preset profile. Speed, A-B Loop, and Sleep Timer apply directly to audio playback.
               </Text>
             </View>
-
-            {/* Full Song Playback via Spotify Web Playback SDK */}
-            {Platform.OS === 'web' && (
-              <View style={styles.card}>
-                <Pressable
-                  onPress={() => setShowSpotifySetup((v) => !v)}
-                  style={styles.cardHeader}>
-                  <Text style={styles.cardTitle}>Full Song Playback (Spotify Premium)</Text>
-                  <Text style={styles.cardValue}>
-                    {spotifyConnected ? 'Connected' : showSpotifySetup ? 'Hide' : 'Setup'}
-                  </Text>
-                </Pressable>
-
-                {spotifyConnected ? (
-                  <View style={styles.spotifyConnectedRow}>
-                    <Text style={styles.cardSubtitle}>
-                      Full-length songs play directly inside Cloudberry using your Spotify Premium session.
-                    </Text>
-                    <SpringPressable onPress={disconnectSpotify} style={styles.chipDanger}>
-                      <Text style={styles.chipDangerText}>Disconnect</Text>
-                    </SpringPressable>
-                  </View>
-                ) : showSpotifySetup ? (
-                  <View style={styles.spotifySetupBox}>
-                    <Text style={styles.cardSubtitle}>
-                      Enter your Spotify App Client ID (with {typeof window !== 'undefined' ? `${window.location.origin}/` : 'this URL'} as Redirect URI) to stream full-length Spotify tracks inside Cloudberry&apos;s UI. Or use &ldquo;Attach Full Audio File&rdquo; in any track&apos;s menu.
-                    </Text>
-                    <TextInput
-                      value={clientIdInput}
-                      onChangeText={setClientIdInput}
-                      placeholder="Spotify Client ID"
-                      placeholderTextColor={CloudberryColors.textMuted}
-                      style={styles.input}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                    />
-                    <SpringPressable
-                      onPress={() => connectSpotify(clientIdInput)}
-                      disabled={!clientIdInput.trim()}
-                      style={[styles.connectBtn, !clientIdInput.trim() && styles.disabled]}>
-                      <Text style={styles.connectBtnText}>Connect Spotify Premium</Text>
-                    </SpringPressable>
-                  </View>
-                ) : null}
-              </View>
-            )}
           </ScrollView>
-          </View>
-        </KeyboardAvoidingView>
-      </View>
-    </Modal>
+        </View>
+      )}
+    </AnimatedBottomSheet>
   );
+}
+
+export function AudioStudioModal() {
+  const { isStudioOpen } = usePlayerUI();
+  if (!isStudioOpen) return null;
+  return <AudioStudioModalContent />;
 }
 
 const styles = StyleSheet.create({
   flexOne: {
     flex: 1,
   },
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(17, 34, 58, 0.38)',
-    justifyContent: 'flex-end',
-  },
-  keyboardSheetWrap: {
-    width: '100%',
-  },
   sheet: {
-    maxHeight: '85%',
     backgroundColor: '#F5FAFF',
     borderTopLeftRadius: Radius.xl,
     borderTopRightRadius: Radius.xl,
@@ -514,6 +461,7 @@ const styles = StyleSheet.create({
   },
   bandMeterFill: {
     width: '100%',
+    height: '100%',
     backgroundColor: CloudberryColors.primaryBright,
     borderRadius: 5,
   },
@@ -532,36 +480,5 @@ const styles = StyleSheet.create({
     color: CloudberryColors.textMuted,
     fontSize: 11,
     lineHeight: 16,
-  },
-  spotifyConnectedRow: {
-    gap: Spacing.two,
-  },
-  spotifySetupBox: {
-    gap: Spacing.two,
-  },
-  input: {
-    fontFamily: FontFamily.medium,
-    height: 42,
-    backgroundColor: CloudberryColors.surfaceHighlight,
-    borderColor: CloudberryColors.border,
-    borderWidth: 1,
-    borderRadius: Radius.sm,
-    paddingHorizontal: Spacing.two,
-    color: CloudberryColors.text,
-    fontSize: 13.5,
-  },
-  connectBtn: {
-    backgroundColor: CloudberryColors.primaryBright,
-    borderRadius: Radius.pill,
-    paddingVertical: 11,
-    alignItems: 'center',
-  },
-  connectBtnText: {
-    fontFamily: FontFamily.bold,
-    color: '#FFFFFF',
-    fontSize: 13.5,
-  },
-  disabled: {
-    opacity: 0.45,
   },
 });

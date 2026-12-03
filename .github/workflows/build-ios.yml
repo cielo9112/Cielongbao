@@ -1,6 +1,8 @@
 name: Build Unsigned iOS IPA
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -16,16 +18,18 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Install dependencies
         run: npm install
 
       - name: Expo Prebuild (iOS)
-        run: npx expo prebuild --platform ios
+        run: npx expo prebuild --platform ios --clean
 
       - name: Build Unsigned .app
         working-directory: ios
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: |
           WORKSPACE=$(ls -d *.xcworkspace | head -n 1)
           SCHEME="${WORKSPACE%.xcworkspace}"
@@ -46,7 +50,15 @@ jobs:
           cp -r build/Build/Products/Release-iphoneos/*.app Payload/
           zip -r -0 ../app-unsigned.ipa Payload
 
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned-ipa
+          path: app-unsigned.ipa
+          compression-level: 0
+
       - name: Publish IPA to GitHub Releases
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
