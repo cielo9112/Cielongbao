@@ -34,6 +34,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 
 import { DoubleTapHeartBurst } from '@/components/DoubleTapHeartBurst';
+import { EqualizerBars } from '@/components/EqualizerBars';
 import { HeartButton } from '@/components/HeartButton';
 import { SpringPressable } from '@/components/SpringPressable';
 import { SyncedLyricsView } from '@/components/SyncedLyricsView';
@@ -54,13 +55,14 @@ import {
 } from '@/context/PlayerContext';
 import { fetchLyricsForTrack } from '@/services/lyricsApi';
 import type { AbLoopState, LyricsResult, Track } from '@/types/music';
+import { resolveArtworkSource } from '@/utils/artworkSource';
 
 const SNOOPY_DANCE_GIF = require('@/assets/images/snoopy-dance-gif.gif');
 const SNOOPY_DANCE = require('@/assets/images/snoopy-dance.png');
 const SNOOPY_HEADPHONES = require('@/assets/images/snoopy-headphones.png');
 const SNOOPY_HEART = require('@/assets/images/snoopy-heart.png');
 const SNOOPY_CLOUD = require('@/assets/images/snoopy-cloud.png');
-const VISUALIZER_BAR_COUNT = 20;
+const VISUALIZER_BAR_COUNT = 16;
 
 type VisualMode = 'cover' | 'vinyl' | 'snoopy';
 type SnoopyPose = 'dance' | 'happy' | 'vibe' | 'love' | 'cloud';
@@ -111,7 +113,7 @@ const VisualizerBar = memo(function VisualizerBar({
               }),
             ),
             -1,
-            true,
+            false,
           ),
         ),
       );
@@ -122,10 +124,15 @@ const VisualizerBar = memo(function VisualizerBar({
     return () => cancelAnimation(scaleY);
   }, [duration, index, isPlaying, maxScale, minScale, scaleY]);
 
-  const barStyle = useAnimatedStyle(() => ({
-    transform: [{ scaleY: scaleY.value }],
-    transformOrigin: '50% 100%',
-  }));
+  const barStyle = useAnimatedStyle(() => {
+    const s = scaleY.value;
+    return {
+      transform: [
+        { translateY: ((1 - s) * 46) / 2 },
+        { scaleY: s },
+      ],
+    };
+  });
 
   return <Animated.View style={[styles.vizBar, { backgroundColor: color }, barStyle]} />;
 });
@@ -605,8 +612,8 @@ function NowPlayingSheetContent({ currentTrack }: { currentTrack: Track }) {
       haloOpacity.set(
         withRepeat(
           withSequence(
-            withTiming(0.55, { duration: 1500, easing: Easing.inOut(Easing.ease) }),
-            withTiming(0.24, { duration: 1500, easing: Easing.inOut(Easing.ease) }),
+            withTiming(0.6, { duration: 1500, easing: Easing.inOut(Easing.ease) }),
+            withTiming(0.28, { duration: 1500, easing: Easing.inOut(Easing.ease) }),
           ),
           -1,
           false,
@@ -724,6 +731,8 @@ function NowPlayingSheetContent({ currentTrack }: { currentTrack: Track }) {
   const snoopyImgSize = Math.round(artSize * 0.51);
   const snoopyGifWidth = Math.round(artSize * 0.64);
   const snoopyGifHeight = Math.round(artSize * 0.49);
+
+  const artworkSource = resolveArtworkSource(currentTrack.artwork);
 
   const hasStudioModifiers =
     playbackRate !== 1 ||
@@ -908,9 +917,9 @@ function NowPlayingSheetContent({ currentTrack }: { currentTrack: Track }) {
                             },
                           ]}
                         />
-                        {currentTrack.artwork ? (
+                        {artworkSource ? (
                           <Image
-                            source={{ uri: currentTrack.artwork }}
+                            source={artworkSource}
                             style={[
                               styles.vinylCenterArt,
                               {
@@ -999,26 +1008,39 @@ function NowPlayingSheetContent({ currentTrack }: { currentTrack: Track }) {
                         </View>
                       </View>
                     </LinearGradient>
-                  ) : currentTrack.artwork ? (
-                    <Image
-                      source={{ uri: currentTrack.artwork }}
-                      style={styles.artworkImage}
-                      contentFit="cover"
-                      cachePolicy="memory-disk"
-                      recyclingKey={currentTrack.id}
-                      transition={0}
-                    />
                   ) : (
-                    <View
-                      style={[
-                        styles.artworkFallback,
-                        { backgroundColor: currentTrack.accentColor },
-                      ]}>
-                      <SymbolView
-                        name={{ ios: 'music.note', android: 'music_note', web: 'music_note' }}
-                        size={72}
-                        tintColor="#FFFFFF"
-                      />
+                    <View style={styles.stageFill}>
+                      {artworkSource ? (
+                        <Image
+                          source={artworkSource}
+                          style={styles.artworkImage}
+                          contentFit="cover"
+                          cachePolicy="memory-disk"
+                          recyclingKey={currentTrack.id}
+                          transition={0}
+                        />
+                      ) : (
+                        <View
+                          style={[
+                            styles.artworkFallback,
+                            { backgroundColor: currentTrack.accentColor },
+                          ]}>
+                          <SymbolView
+                            name={{ ios: 'music.note', android: 'music_note', web: 'music_note' }}
+                            size={72}
+                            tintColor="#FFFFFF"
+                          />
+                        </View>
+                      )}
+                      {isPlaying ? (
+                        <View pointerEvents="none" style={styles.coverWavePill}>
+                          <EqualizerBars
+                            isPlaying={isPlaying}
+                            size={14}
+                            color={CloudberryColors.primaryBright}
+                          />
+                        </View>
+                      ) : null}
                     </View>
                   )}
                 </Animated.View>
@@ -1387,6 +1409,22 @@ const styles = StyleSheet.create({
     height: '100%',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  coverWavePill: {
+    position: 'absolute',
+    right: 12,
+    bottom: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: Radius.pill,
+    backgroundColor: 'rgba(255, 255, 255, 0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(56, 152, 236, 0.25)',
+    shadowColor: '#11223A',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.14,
+    shadowRadius: 8,
+    elevation: 4,
   },
   vinylStage: {
     flex: 1,

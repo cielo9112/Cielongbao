@@ -17,6 +17,7 @@ import { SpringPressable } from '@/components/SpringPressable';
 import { CloudberryColors, FontFamily, Radius, Spacing } from '@/constants/theme';
 import { usePlayerActions, usePlayerState, usePlayerUI } from '@/context/PlayerContext';
 import type { Track } from '@/types/music';
+import { resolveArtworkSource } from '@/utils/artworkSource';
 
 const SNOOPY_SLEEP = require('@/assets/images/snoopy-sleep.png');
 
@@ -39,6 +40,7 @@ const QueueRow = memo(function QueueRow({
   onMoveDown: (realIndex: number) => void;
   onRemove: (realIndex: number) => void;
 }) {
+  const artworkSource = resolveArtworkSource(track.artwork);
   return (
     <Pressable
       onPress={() => onSelect(track)}
@@ -47,9 +49,9 @@ const QueueRow = memo(function QueueRow({
         pressed && styles.queueRowPressed,
         Platform.OS === 'web' && styles.webCursor,
       ]}>
-      {track.artwork ? (
+      {artworkSource ? (
         <Image
-          source={{ uri: track.artwork }}
+          source={artworkSource}
           style={styles.thumb}
           contentFit="cover"
           cachePolicy="memory-disk"
@@ -143,6 +145,8 @@ function QueueModalContent() {
     [moveQueueItem],
   );
 
+  const currentArtworkSource = resolveArtworkSource(currentTrack?.artwork);
+
   const listHeader = useMemo(
     () => (
       <View style={styles.headerSections}>
@@ -150,9 +154,9 @@ function QueueModalContent() {
           <View style={styles.section}>
             <Text style={styles.sectionLabel}>NOW PLAYING</Text>
             <View style={styles.nowCard}>
-              {currentTrack.artwork ? (
+              {currentArtworkSource ? (
                 <Image
-                  source={{ uri: currentTrack.artwork }}
+                  source={currentArtworkSource}
                   style={styles.thumb}
                   contentFit="cover"
                   cachePolicy="memory-disk"
@@ -186,7 +190,7 @@ function QueueModalContent() {
         <Text style={styles.sectionLabel}>NEXT UP ({upcoming.length})</Text>
       </View>
     ),
-    [currentTrack, isPlaying, upcoming.length],
+    [currentArtworkSource, currentTrack, isPlaying, upcoming.length],
   );
 
   const listEmpty = useMemo(
@@ -263,7 +267,7 @@ function QueueModalContent() {
             maxToRenderPerBatch={10}
             windowSize={5}
             updateCellsBatchingPeriod={40}
-            removeClippedSubviews={Platform.OS !== 'web'}
+            removeClippedSubviews={Platform.OS === 'android'}
           />
         </View>
       )}

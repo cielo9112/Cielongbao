@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import Animated, {
   Easing,
+  interpolate,
   interpolateColor,
   useAnimatedStyle,
   useSharedValue,
@@ -47,12 +48,12 @@ const AnimatedLyricLine = memo(function AnimatedLyricLine({
   onSeekLine,
   onMeasureLine,
 }: AnimatedLyricLineProps) {
-  const activeScale = useSharedValue(isActive ? 1.07 : 1);
+  const activeScale = useSharedValue(isActive ? 1.04 : 1);
   const colorStage = useSharedValue(isActive ? 1 : isPast ? 2 : 0);
 
   useEffect(() => {
     activeScale.set(
-      withTiming(isActive ? 1.07 : 1, {
+      withTiming(isActive ? 1.04 : 1, {
         duration: 520,
         easing: Easing.out(Easing.cubic),
       }),
@@ -66,8 +67,10 @@ const AnimatedLyricLine = memo(function AnimatedLyricLine({
   }, [activeScale, colorStage, isActive, isPast]);
 
   const containerAnimStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: activeScale.value }],
-    transformOrigin: '0% 50%',
+    transform: [
+      { translateX: interpolate(activeScale.value, [1, 1.04], [0, 4]) },
+      { scale: activeScale.value },
+    ],
   }));
 
   const textAnimStyle = useAnimatedStyle(() => ({

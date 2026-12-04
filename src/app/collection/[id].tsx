@@ -42,6 +42,7 @@ import { useLibrary } from '@/context/LibraryContext';
 import { usePlayerActions, usePlayerState } from '@/context/PlayerContext';
 import { fetchGenreCollection, fetchItunesAlbumTracks } from '@/services/musicApi';
 import type { Collection, Track } from '@/types/music';
+import { resolveArtworkSource } from '@/utils/artworkSource';
 import { preloadTracksBatch } from '@/utils/audioPreload';
 import { pickPlaylistImage } from '@/utils/pickPlaylistImage';
 import { buildPlaylistTheme } from '@/utils/playlistTheme';
@@ -195,6 +196,7 @@ export default function CollectionDetailScreen() {
     [resolvedCollection.themeColor],
   );
   const draftTheme = useMemo(() => buildPlaylistTheme(draftColor), [draftColor]);
+  const artworkSource = resolveArtworkSource(resolvedCollection.artwork);
   const isCollectionPlaying =
     Boolean(currentTrackId) && tracks.some((t) => t.id === currentTrackId);
 
@@ -280,10 +282,10 @@ export default function CollectionDetailScreen() {
   const listHeader = useMemo(
     () => (
       <View>
-        {resolvedCollection.artwork ? (
+        {artworkSource ? (
           <View pointerEvents="none" style={styles.heroBgWrap}>
             <Image
-              source={{ uri: resolvedCollection.artwork }}
+              source={artworkSource}
               style={styles.heroBgImage}
               contentFit="cover"
               cachePolicy="memory-disk"
@@ -317,9 +319,9 @@ export default function CollectionDetailScreen() {
                 : null,
               heroArtStyle,
             ]}>
-            {resolvedCollection.artwork ? (
+            {artworkSource ? (
               <Image
-                source={{ uri: resolvedCollection.artwork }}
+                source={artworkSource}
                 style={styles.heroArtwork}
                 contentFit="cover"
                 cachePolicy="memory-disk"
@@ -471,6 +473,7 @@ export default function CollectionDetailScreen() {
       </View>
     ),
     [
+      artworkSource,
       customMatch,
       handleChangeArtwork,
       handleDeletePlaylist,
@@ -483,7 +486,6 @@ export default function CollectionDetailScreen() {
       isCollectionPlaying,
       isPlaying,
       playlistTheme,
-      resolvedCollection.artwork,
       resolvedCollection.kind,
       resolvedCollection.subtitle,
       resolvedCollection.title,
@@ -619,11 +621,11 @@ export default function CollectionDetailScreen() {
         scrollEventThrottle={1}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: bottomPadding }}
-        initialNumToRender={14}
-        maxToRenderPerBatch={10}
-        windowSize={5}
+        initialNumToRender={10}
+        maxToRenderPerBatch={8}
+        windowSize={7}
         updateCellsBatchingPeriod={40}
-        removeClippedSubviews={Platform.OS !== 'web'}
+        removeClippedSubviews={Platform.OS === 'android'}
       />
 
       <AnimatedDialogModal
@@ -670,9 +672,9 @@ export default function CollectionDetailScreen() {
                   colors={draftTheme.backdropGradient}
                   locations={[0, 0.25, 0.55, 0.82, 1]}
                   style={[styles.themePreviewCard, { borderColor: draftTheme.border }]}>
-                  {resolvedCollection.artwork ? (
+                  {artworkSource ? (
                     <Image
-                      source={{ uri: resolvedCollection.artwork }}
+                      source={artworkSource}
                       style={styles.themePreviewThumb}
                       contentFit="cover"
                     />

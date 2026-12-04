@@ -37,6 +37,7 @@ import {
 } from '@/constants/theme';
 import { useLibrary } from '@/context/LibraryContext';
 import { usePlayerActions, usePlayerState } from '@/context/PlayerContext';
+import { resolveArtworkSource } from '@/utils/artworkSource';
 import { pickPlaylistImage } from '@/utils/pickPlaylistImage';
 import { buildPlaylistTheme, CURATED_PLAYLIST_COLORS } from '@/utils/playlistTheme';
 
@@ -158,6 +159,7 @@ export default function LibraryScreen() {
               const itemTheme = playlist.themeColor
                 ? buildPlaylistTheme(playlist.themeColor)
                 : null;
+              const playlistArtSource = resolveArtworkSource(playlist.artwork);
               return (
                 <View
                   key={playlist.id}
@@ -177,9 +179,9 @@ export default function LibraryScreen() {
                       gridMode ? styles.gridItem : styles.rowItem,
                       itemTheme ? { borderColor: itemTheme.border } : null,
                     ]}>
-                    {playlist.artwork ? (
+                    {playlistArtSource ? (
                       <Image
-                        source={{ uri: playlist.artwork }}
+                        source={playlistArtSource}
                         style={gridMode ? styles.gridArt : styles.rowArt}
                         contentFit="cover"
                         cachePolicy="memory-disk"

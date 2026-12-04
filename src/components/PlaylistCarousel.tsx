@@ -16,6 +16,7 @@ import {
 import { SpringPressable } from '@/components/SpringPressable';
 import { CloudberryColors, FontFamily, Radius, Spacing } from '@/constants/theme';
 import type { Collection } from '@/types/music';
+import { resolveArtworkSource } from '@/utils/artworkSource';
 import { buildPlaylistTheme } from '@/utils/playlistTheme';
 
 type PlaylistCarouselProps = {
@@ -132,6 +133,7 @@ export const PlaylistCarousel = memo(function PlaylistCarousel({
           const theme = playlist.themeColor
             ? buildPlaylistTheme(playlist.themeColor)
             : null;
+          const artSource = resolveArtworkSource(playlist.artwork);
 
           return (
             <SpringPressable
@@ -164,9 +166,9 @@ export const PlaylistCarousel = memo(function PlaylistCarousel({
                 ) : undefined
               }
               style={[styles.card, theme ? { borderColor: theme.border } : null]}>
-              {playlist.artwork ? (
+              {artSource ? (
                 <Image
-                  source={{ uri: playlist.artwork }}
+                  source={artSource}
                   style={styles.art}
                   contentFit="cover"
                   cachePolicy="memory-disk"

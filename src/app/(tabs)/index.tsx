@@ -423,11 +423,11 @@ export default function HomeScreen() {
             ListFooterComponent={listFooter}
             showsVerticalScrollIndicator={false}
             contentContainerStyle={[styles.content, { paddingBottom: bottomPadding }]}
-            initialNumToRender={12}
-            maxToRenderPerBatch={10}
-            windowSize={5}
+            initialNumToRender={10}
+            maxToRenderPerBatch={8}
+            windowSize={7}
             updateCellsBatchingPeriod={40}
-            removeClippedSubviews={Platform.OS !== 'web'}
+            removeClippedSubviews={Platform.OS === 'android'}
           />
         </Animated.View>
       </SafeAreaView>

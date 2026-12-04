@@ -15,6 +15,7 @@ import {
 import { SpringPressable } from '@/components/SpringPressable';
 import { CloudberryColors, FontFamily, Spacing } from '@/constants/theme';
 import type { DownloadedArtistItem } from '@/data/downloadedArtists';
+import { resolveArtworkSource } from '@/utils/artworkSource';
 
 const CARD_GAP = 14;
 
@@ -32,6 +33,7 @@ const ArtistCircleCard = memo(function ArtistCircleCard({
   onSelect,
 }: ArtistCircleCardProps) {
   const imageUri = artist.artwork || artist.fallbackArtwork;
+  const artSource = resolveArtworkSource(imageUri);
   const radius = avatarSize / 2;
 
   return (
@@ -53,9 +55,9 @@ const ArtistCircleCard = memo(function ArtistCircleCard({
             styles.avatarClip,
             { width: avatarSize, height: avatarSize, borderRadius: radius },
           ]}>
-          {imageUri ? (
+          {artSource ? (
             <Image
-              source={{ uri: imageUri }}
+              source={artSource}
               style={styles.avatarImg}
               contentFit="cover"
               cachePolicy="memory-disk"
@@ -240,7 +242,7 @@ export const ArtistCarousel = memo(function ArtistCarousel({
         initialNumToRender={6}
         maxToRenderPerBatch={6}
         windowSize={5}
-        removeClippedSubviews={Platform.OS !== 'web'}
+        removeClippedSubviews={Platform.OS === 'android'}
       />
     </View>
   );

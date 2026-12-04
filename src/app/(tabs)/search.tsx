@@ -41,6 +41,7 @@ import { usePlayerActions, usePlayerState } from '@/context/PlayerContext';
 import { buildDownloadedArtists } from '@/data/downloadedArtists';
 import { searchAllMusic, type SearchAllResult } from '@/services/musicApi';
 import type { Track } from '@/types/music';
+import { resolveArtworkSource } from '@/utils/artworkSource';
 
 const SNOOPY_THINK = require('@/assets/images/snoopy-think.png');
 const MAX_LOCAL_SEARCH_RESULTS = 40;
@@ -378,7 +379,7 @@ export default function SearchScreen() {
                         style={styles.artistRow}>
                         {artist.artwork ? (
                           <Image
-                            source={{ uri: artist.artwork }}
+                            source={resolveArtworkSource(artist.artwork) ?? { uri: artist.artwork }}
                             style={styles.artistThumb}
                             contentFit="cover"
                             cachePolicy="memory-disk"

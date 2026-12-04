@@ -199,7 +199,7 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
   const { recordPlayedTrack, addListenedSeconds } = useLibraryActivity();
 
   const player = useAudioPlayer(null, {
-    updateInterval: 500,
+    updateInterval: 250,
     keepAudioSessionActive: true,
   });
   const status = useAudioPlayerStatus(player);
@@ -224,6 +224,7 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
   const [isStudioOpen, setIsStudioOpen] = useState(false);
   const [trackMenuTrack, setTrackMenuTrack] = useState<Track | null>(null);
   const [addToPlaylistTrack, setAddToPlaylistTrack] = useState<Track | null>(null);
+  const [localPlaying, setLocalPlaying] = useState(false);
 
   const queueRef = useRef<Track[]>([]);
   const currentIndexRef = useRef(-1);
@@ -237,6 +238,7 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nativePlayingRef = useRef(false);
   const wantPlayingRef = useRef(false);
+  const lastPlayIntentAtRef = useRef(0);
   const currentSourceRef = useRef<AudioSource | null>(null);
   const didAssetFallbackRef = useRef(false);
   const currentTimeRef = useRef(0);
@@ -247,15 +249,32 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
   const currentTrackId = currentTrack?.id ?? null;
 
   const effectiveCurrentTime = status.currentTime;
-  const effectiveIsPlaying = status.playing;
+  const effectiveIsPlaying = Platform.OS === 'web' ? status.playing : localPlaying;
   const effectiveDuration =
     status.duration > 0 ? status.duration : currentTrack?.durationSec ?? 0;
 
   useEffect(() => {
     currentTimeRef.current = effectiveCurrentTime;
     durationRef.current = effectiveDuration;
-    nativePlayingRef.current = status.playing;
-  }, [effectiveCurrentTime, effectiveDuration, status.playing]);
+    nativePlayingRef.current = effectiveIsPlaying;
+  }, [effectiveCurrentTime, effectiveDuration, effectiveIsPlaying]);
+
+  useEffect(() => {
+    if (Platform.OS === 'web' || status.didJustFinish) return;
+    if (status.playing && wantPlayingRef.current && !localPlaying) {
+      nativePlayingRef.current = true;
+      setLocalPlaying(true);
+      return;
+    }
+    if (
+      Date.now() - lastPlayIntentAtRef.current > 700 &&
+      status.playing !== nativePlayingRef.current
+    ) {
+      wantPlayingRef.current = status.playing;
+      nativePlayingRef.current = status.playing;
+      setLocalPlaying(status.playing);
+    }
+  }, [localPlaying, status.didJustFinish, status.playing]);
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -327,6 +346,9 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
 
       const playableSource = resolveTrackAudioSource(target);
       wantPlayingRef.current = true;
+      nativePlayingRef.current = true;
+      lastPlayIntentAtRef.current = Date.now();
+      setLocalPlaying(true);
       didAssetFallbackRef.current = false;
       currentSourceRef.current = playableSource;
 
@@ -437,9 +459,15 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
     }
     if (nativePlayingRef.current) {
       wantPlayingRef.current = false;
+      nativePlayingRef.current = false;
+      lastPlayIntentAtRef.current = Date.now();
+      setLocalPlaying(false);
       player.pause();
     } else {
       wantPlayingRef.current = true;
+      nativePlayingRef.current = true;
+      lastPlayIntentAtRef.current = Date.now();
+      setLocalPlaying(true);
       player.play();
     }
   }, [player]);
@@ -452,6 +480,9 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
 
       if (!manual && repeatModeRef.current === 'one') {
         wantPlayingRef.current = true;
+        nativePlayingRef.current = true;
+        lastPlayIntentAtRef.current = Date.now();
+        setLocalPlaying(true);
         player.seekTo(0).catch(() => {});
         player.play();
         return;
@@ -465,6 +496,9 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
           nextIdx = 0;
         } else {
           wantPlayingRef.current = false;
+          nativePlayingRef.current = false;
+          lastPlayIntentAtRef.current = Date.now();
+          setLocalPlaying(false);
           player.pause();
           return;
         }
@@ -730,6 +764,9 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
 
     if (sleepAtEndRef.current) {
       wantPlayingRef.current = false;
+      nativePlayingRef.current = false;
+      lastPlayIntentAtRef.current = Date.now();
+      setLocalPlaying(false);
       player.pause();
       setSleepAtEndOfTrack(false);
       return;
@@ -815,6 +852,9 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
       }
       if (sleepTimerEndsAt !== null && Date.now() >= sleepTimerEndsAt) {
         wantPlayingRef.current = false;
+        nativePlayingRef.current = false;
+        lastPlayIntentAtRef.current = Date.now();
+        setLocalPlaying(false);
         player.pause();
         setSleepTimerEndsAt(null);
       }
@@ -891,7 +931,9 @@ function AudioEnabledPlayerProvider({ children }: { children: ReactNode }) {
     ],
   );
 
-  const bufferingNow = status.isBuffering;
+  const bufferingNow = Boolean(
+    !currentTrack?.localAudioKey && status.isBuffering && !effectiveIsPlaying,
+  );
 
   const stateValue = useMemo<PlayerStateValue>(
     () => ({

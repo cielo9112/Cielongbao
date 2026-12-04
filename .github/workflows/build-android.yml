@@ -40,8 +40,10 @@ jobs:
       - name: Expo Prebuild (Android)
         run: npx expo prebuild --platform android --clean
 
-      - name: Increase Gradle heap for bundled audio assets
-        run: sed -i 's/-Xmx2048m -XX:MaxMetaspaceSize=512m/-Xmx4096m -XX:MaxMetaspaceSize=1024m/' android/gradle.properties
+      - name: Tune Gradle memory and phone ABIs
+        run: |
+          sed -i 's/-Xmx2048m -XX:MaxMetaspaceSize=512m/-Xmx4096m -XX:MaxMetaspaceSize=1024m/' android/gradle.properties
+          sed -i 's/reactNativeArchitectures=armeabi-v7a,arm64-v8a,x86,x86_64/reactNativeArchitectures=arm64-v8a,armeabi-v7a/' android/gradle.properties
 
       - name: Build Release APK
         working-directory: android
@@ -51,15 +53,7 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-release-apk
-          path: android/app/build/outputs/apk/release/app-release.apk
-          compression-level: 0
-
       - name: Publish APK to GitHub Releases
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -67,3 +61,12 @@ jobs:
           gh release create android-latest "android/app/build/outputs/apk/release/app-release.apk#Cloudberry-release.apk" \
             --title "Android Build (Release APK)" \
             --notes "Release Android APK built automatically from main."
+
+      - name: Upload APK Artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+          compression-level: 0
+          retention-days: 1

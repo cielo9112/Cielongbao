@@ -47,22 +47,25 @@ jobs:
         working-directory: ios
         run: |
           mkdir -p Payload
-          cp -r build/Build/Products/Release-iphoneos/*.app Payload/
+          mv build/Build/Products/Release-iphoneos/*.app Payload/
+          rm -rf build
           zip -r -0 ../app-unsigned.ipa Payload
-
-      - name: Upload IPA Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-unsigned-ipa
-          path: app-unsigned.ipa
-          compression-level: 0
+          rm -rf Payload
 
       - name: Publish IPA to GitHub Releases
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete ios-latest --yes --cleanup-tag || true
           gh release create ios-latest app-unsigned.ipa \
             --title "iOS Build (Unsigned IPA)" \
-            --notes "Unsigned iOS build ready for Sideloadly."
+            --notes "Unsigned iOS build ready for Sideloadly / ESign."
+
+      - name: Upload IPA Artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned-ipa
+          path: app-unsigned.ipa
+          compression-level: 0
+          retention-days: 1

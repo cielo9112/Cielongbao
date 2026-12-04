@@ -10,6 +10,7 @@ import { CloudberryColors, FontFamily, Radius, Spacing } from '@/constants/theme
 import { useLikedTracks } from '@/context/LibraryContext';
 import { usePlayerActions, usePlayerUI } from '@/context/PlayerContext';
 import type { Track } from '@/types/music';
+import { resolveArtworkSource } from '@/utils/artworkSource';
 
 type OptionRow = {
   id: string;
@@ -32,6 +33,7 @@ function TrackOptionsSheetContent({ trackMenuTrack }: { trackMenuTrack: Track })
   const insets = useSafeAreaInsets();
 
   const liked = isLiked(trackMenuTrack.id);
+  const artworkSource = resolveArtworkSource(trackMenuTrack.artwork);
 
   const options: OptionRow[] = [
     {
@@ -121,9 +123,9 @@ function TrackOptionsSheetContent({ trackMenuTrack }: { trackMenuTrack: Track })
           <View style={styles.handle} />
 
           <View style={styles.trackHeader}>
-            {trackMenuTrack.artwork ? (
+            {artworkSource ? (
               <Image
-                source={{ uri: trackMenuTrack.artwork }}
+                source={artworkSource}
                 style={styles.artwork}
                 contentFit="cover"
               />

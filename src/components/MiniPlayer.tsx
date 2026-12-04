@@ -40,6 +40,7 @@ import {
   usePlayerState,
   usePlayerUI,
 } from '@/context/PlayerContext';
+import { resolveArtworkSource } from '@/utils/artworkSource';
 
 const SNOOPY_HEADPHONES = require('@/assets/images/snoopy-headphones.png');
 const SNOOPY_SLEEP = require('@/assets/images/snoopy-sleep.png');
@@ -180,6 +181,7 @@ const MiniPlayerCard = memo(function MiniPlayerCard() {
   const bottomOffset = isInTabs
     ? TAB_BAR_HEIGHT + Math.max(insets.bottom, 6) + 8
     : Math.max(insets.bottom, 10) + 8;
+  const artworkSource = resolveArtworkSource(currentTrack.artwork);
 
   const panGesture = Gesture.Pan()
     .minDistance(8)
@@ -295,9 +297,9 @@ const MiniPlayerCard = memo(function MiniPlayerCard() {
               }
               style={[styles.mainPress, Platform.OS === 'web' && styles.webCursor]}>
               <Animated.View style={[styles.artworkWrap, trackContentStyle]}>
-                {currentTrack.artwork ? (
+                {artworkSource ? (
                   <Image
-                    source={{ uri: currentTrack.artwork }}
+                    source={artworkSource}
                     style={styles.artwork}
                     contentFit="cover"
                     cachePolicy="memory-disk"

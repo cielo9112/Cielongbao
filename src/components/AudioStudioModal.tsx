@@ -38,10 +38,15 @@ const AnimatedEqMeter = memo(function AnimatedEqMeter({ fillRatio }: { fillRatio
     ratio.set(withSpring(fillRatio, { damping: 16, stiffness: 260 }));
   }, [fillRatio, ratio]);
 
-  const fillStyle = useAnimatedStyle(() => ({
-    transform: [{ scaleY: Math.max(0.06, Math.min(1, ratio.value)) }],
-    transformOrigin: '50% 100%',
-  }));
+  const fillStyle = useAnimatedStyle(() => {
+    const s = Math.max(0.06, Math.min(1, ratio.value));
+    return {
+      transform: [
+        { translateY: ((1 - s) * 76) / 2 },
+        { scaleY: s },
+      ],
+    };
+  });
 
   return (
     <View style={styles.bandMeterTrack}>

@@ -40,6 +40,7 @@ import {
 } from '@/data/downloadedArtists';
 import { fetchArtistProfile, type ArtistProfileData } from '@/services/musicApi';
 import type { Track } from '@/types/music';
+import { resolveArtworkSource } from '@/utils/artworkSource';
 import { preloadTracksBatch } from '@/utils/audioPreload';
 
 const AnimatedFlatList = Animated.FlatList;
@@ -139,6 +140,7 @@ export default function ArtistProfileScreen() {
   }, [displayTracks]);
   const albums = useMemo(() => profile?.albums ?? [], [profile?.albums]);
   const artwork = spotifyProfile?.artwork || profile?.artwork || downloadedTracks[0]?.artwork || '';
+  const artworkSource = resolveArtworkSource(artwork);
   const isArtistPlaying =
     Boolean(currentTrackId) && displayTracks.some((t) => t.id === currentTrackId);
 
@@ -173,10 +175,10 @@ export default function ArtistProfileScreen() {
         {/* Collapsing Artist Banner */}
         <View style={[styles.banner, { paddingTop: Math.max(insets.top, 10) + 48 }]}>
           <LinearGradient colors={['#FFFFFF', '#BCE2FF']} style={StyleSheet.absoluteFill} />
-          {artwork ? (
+          {artworkSource ? (
             <Animated.View style={[StyleSheet.absoluteFill, bannerImageStyle]}>
               <Image
-                source={{ uri: artwork }}
+                source={artworkSource}
                 style={styles.bannerImage}
                 contentFit="cover"
                 cachePolicy="memory-disk"
@@ -192,9 +194,9 @@ export default function ArtistProfileScreen() {
 
           <View style={styles.bannerContent}>
             <View style={styles.avatarCircleWrap}>
-              {artwork ? (
+              {artworkSource ? (
                 <Image
-                  source={{ uri: artwork }}
+                  source={artworkSource}
                   style={styles.avatarCircleImg}
                   contentFit="cover"
                   cachePolicy="memory-disk"
@@ -273,7 +275,7 @@ export default function ArtistProfileScreen() {
       </View>
     ),
     [
-      artwork,
+      artworkSource,
       bannerImageStyle,
       displayName,
       displayTracks.length,
@@ -325,7 +327,7 @@ export default function ArtistProfileScreen() {
                 style={styles.albumCard}>
                 {album.artwork ? (
                   <Image
-                    source={{ uri: album.artwork }}
+                    source={resolveArtworkSource(album.artwork) ?? { uri: album.artwork }}
                     style={styles.albumArt}
                     contentFit="cover"
                     cachePolicy="memory-disk"
@@ -408,11 +410,11 @@ export default function ArtistProfileScreen() {
         scrollEventThrottle={1}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: bottomPadding }}
-        initialNumToRender={14}
-        maxToRenderPerBatch={10}
-        windowSize={5}
+        initialNumToRender={10}
+        maxToRenderPerBatch={8}
+        windowSize={7}
         updateCellsBatchingPeriod={40}
-        removeClippedSubviews={Platform.OS !== 'web'}
+        removeClippedSubviews={Platform.OS === 'android'}
       />
     </Animated.View>
   );

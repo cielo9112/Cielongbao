@@ -19,6 +19,7 @@ import { CloudberryColors, FontFamily, Radius, Spacing } from '@/constants/theme
 import { useLibrary } from '@/context/LibraryContext';
 import { usePlayerActions, usePlayerUI } from '@/context/PlayerContext';
 import type { Track } from '@/types/music';
+import { resolveArtworkSource } from '@/utils/artworkSource';
 import { pickPlaylistImage } from '@/utils/pickPlaylistImage';
 import { buildPlaylistTheme, CURATED_PLAYLIST_COLORS } from '@/utils/playlistTheme';
 
@@ -134,6 +135,7 @@ function AddToPlaylistModalContent({ addToPlaylistTrack }: { addToPlaylistTrack:
               ) : (
                 customPlaylists.map((playlist) => {
                   const alreadyIn = playlist.tracks.some((t) => t.id === addToPlaylistTrack.id);
+                  const playlistArtSource = resolveArtworkSource(playlist.artwork);
                   return (
                     <SpringPressable
                       key={playlist.id}
@@ -149,9 +151,9 @@ function AddToPlaylistModalContent({ addToPlaylistTrack }: { addToPlaylistTrack:
                       hoverScale={1.01}
                       hoverLift={-1}
                       style={styles.row}>
-                      {playlist.artwork ? (
+                      {playlistArtSource ? (
                         <Image
-                          source={{ uri: playlist.artwork }}
+                          source={playlistArtSource}
                           style={styles.thumb}
                           contentFit="cover"
                         />

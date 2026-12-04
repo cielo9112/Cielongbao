@@ -19,6 +19,7 @@ import { HeartButton } from '@/components/HeartButton';
 import { CloudberryColors, FontFamily, formatTime, Radius, Spacing } from '@/constants/theme';
 import { usePlayerActions } from '@/context/PlayerContext';
 import type { Track } from '@/types/music';
+import { resolveArtworkSource } from '@/utils/artworkSource';
 import { preloadTrackAudio } from '@/utils/audioPreload';
 
 export const TRACK_ROW_HEIGHT = 68;
@@ -76,9 +77,7 @@ export const TrackRow = memo(function TrackRow({
     transform: [{ scale: interpolate(activeProgress.value, [0, 1], [0.97, 1]) }],
   }));
 
-  const artworkScaleStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: interpolate(activeProgress.value, [0, 1], [1, 1.045]) }],
-  }));
+  const artworkSource = resolveArtworkSource(track.artwork);
 
   const handleRowPress = () => {
     if (onPressTrack) {
@@ -141,10 +140,10 @@ export const TrackRow = memo(function TrackRow({
         )}
 
         {showArtwork && (
-          <Animated.View style={[styles.artworkWrap, artworkScaleStyle]}>
-            {track.artwork ? (
+          <View style={styles.artworkWrap}>
+            {artworkSource ? (
               <Image
-                source={{ uri: track.artwork }}
+                source={artworkSource}
                 style={styles.artwork}
                 contentFit="cover"
                 cachePolicy="memory-disk"
@@ -173,7 +172,7 @@ export const TrackRow = memo(function TrackRow({
                 />
               </View>
             ) : null}
-          </Animated.View>
+          </View>
         )}
 
         <View style={styles.meta}>

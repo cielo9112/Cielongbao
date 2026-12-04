@@ -51,7 +51,7 @@ function AnimatedBar({
               withTiming(minScale, { duration: durationMs, easing: Easing.inOut(Easing.ease) }),
             ),
             -1,
-            true,
+            false,
           ),
         ),
       );
@@ -62,10 +62,15 @@ function AnimatedBar({
     return () => cancelAnimation(scaleY);
   }, [delayMs, durationMs, isPlaying, maxScale, minScale, scaleY]);
 
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scaleY: scaleY.value }],
-    transformOrigin: '50% 100%',
-  }));
+  const animatedStyle = useAnimatedStyle(() => {
+    const s = scaleY.value;
+    return {
+      transform: [
+        { translateY: ((1 - s) * height) / 2 },
+        { scaleY: s },
+      ],
+    };
+  });
 
   return (
     <Animated.View
